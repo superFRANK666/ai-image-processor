@@ -1,6 +1,8 @@
 """
 图像IO工具 - 支持中文路径
 """
+import os
+import tempfile
 import cv2
 import numpy as np
 from pathlib import Path
@@ -54,8 +56,23 @@ def imwrite(filepath: str, image: np.ndarray) -> bool:
         # 确保目录存在
         Path(filepath).parent.mkdir(parents=True, exist_ok=True)
 
-        _, img_encoded = cv2.imencode(ext, image)
-        img_encoded.tofile(filepath)
+        ok, encoded = cv2.imencode(ext, image)
+        if not ok or not encoded.size:
+            return False
+        # 同一目录写完再替换，编码或磁盘写入失败时保留原件。
+        target = Path(filepath)
+        stream = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+        temporary = Path(stream.name)
+        try:
+            with stream:
+                stream.write(memoryview(encoded))
+                stream.flush()
+                os.fsync(stream.fileno())
+            if target.exists():
+                temporary.chmod(target.stat().st_mode & 0o777)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
         return True
     except Exception as e:
         print(f"保存图像失败 {filepath}: {e}")

@@ -11,7 +11,6 @@ def get_dark_style() -> str:
     QWidget {
         background-color: #1e1e1e;
         color: #e0e0e0;
-        font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
         font-size: 13px;
     }
 
@@ -84,6 +83,10 @@ def get_dark_style() -> str:
         color: #e0e0e0;
     }
 
+    QToolButton:disabled {
+        color: #888;
+    }
+
     QToolButton:hover {
         background-color: #404040;
     }
@@ -98,7 +101,7 @@ def get_dark_style() -> str:
 
     /* 状态栏 */
     QStatusBar {
-        background-color: #007acc;
+        background-color: #233143;
         color: white;
         border: none;
     }
@@ -121,7 +124,7 @@ def get_dark_style() -> str:
         subcontrol-position: top left;
         left: 10px;
         padding: 0 5px;
-        color: #0078d4;
+        color: #70caff;
     }
 
     /* 按钮 */
@@ -445,7 +448,6 @@ def get_light_style() -> str:
     QWidget {
         background-color: #f5f5f5;
         color: #333333;
-        font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
         font-size: 13px;
     }
 

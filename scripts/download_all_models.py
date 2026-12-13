@@ -21,7 +21,7 @@ if sys.platform == 'win32':
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 
 # 设置环境变量,使用HuggingFace镜像
-os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
+os.environ.setdefault('HF_ENDPOINT', 'https://hf-mirror.com')
 
 PROJECT_ROOT = Path(__file__).parent.parent  # 项目根目录
 MODELS_DIR = PROJECT_ROOT / "models"
@@ -34,7 +34,7 @@ print("\n📦 将下载以下模型:")
 print("  [必需] 1. NLP理解模型 (~471MB)")
 print("  [必需] 2. 深度估计模型 (~99MB)")
 print("  [必需] 3. MobileSAM分割模型 (~40MB)")
-print("  [必需] 4. CLIP多语言模型 (~540MB)")
+print("  [必需] 4. CLIP 图像与多语言文本模型")
 print("  [可选] 5. Qwen大语言模型 (~3GB)")
 print("  [可选] 6. SAM2高精度分割 (~155MB)")
 print("\n⏱️  预计总下载时间: 10-30分钟 (取决于网络速度)")
@@ -118,7 +118,8 @@ try:
                 response.raise_for_status()
 
                 total_size = int(response.headers.get('content-length', 0))
-                with open(sam_file, 'wb') as f:
+                partial = sam_file.with_suffix('.part')
+                with open(partial, 'wb') as f:
                     downloaded = 0
                     for chunk in response.iter_content(chunk_size=8192):
                         if chunk:
@@ -127,6 +128,9 @@ try:
                             if total_size > 0:
                                 percent = (downloaded / total_size) * 100
                                 print(f"\r  下载进度: {percent:.1f}%", end='')
+                if not downloaded or (total_size and downloaded != total_size):
+                    raise OSError("下载不完整")
+                partial.replace(sam_file)
                 print(f"\n  ✓ 下载完成: {sam_file}")
                 downloaded_models += 1
                 success = True
@@ -203,20 +207,17 @@ except Exception as e:
 
 # 4. 下载多语言CLIP模型
 print("\n" + "=" * 80)
-print("[4/6] 下载多语言CLIP模型 (约540MB)...")
+print("[4/6] 下载CLIP 图像与多语言文本模型...")
 print("=" * 80)
 try:
     from sentence_transformers import SentenceTransformer
-    model_name = "sentence-transformers/clip-ViT-B-32-multilingual-v1"
-    save_path = MODELS_DIR / "clip-ViT-B-32-multilingual-v1"
-    if save_path.exists():
-        print("  ✓ 模型已存在,跳过")
-        downloaded_models += 1
-    else:
-        model = SentenceTransformer(model_name)
-        model.save(str(save_path))
-        print(f"  ✓ 下载完成: {save_path}")
-        downloaded_models += 1
+    for name in ("clip-ViT-B-32", "clip-ViT-B-32-multilingual-v1"):
+        save_path = MODELS_DIR / name
+        if not (save_path / "modules.json").is_file():
+            model = SentenceTransformer("sentence-transformers/" + name)
+            model.save(str(save_path))
+            del model
+    downloaded_models += 1
 except Exception as e:
     print(f"  ✗ 下载失败: {e}")
     failed_models.append(("CLIP多语言模型", str(e)))

@@ -55,12 +55,12 @@ APP_VERSION = "1.0.0"
 UI_CONFIG = {
     "window_title": f"AI全模态影像处理 v{APP_VERSION}",
     "default_size": (1400, 900),
-    "min_size": (1024, 768),
+    "min_size": (900, 600),
     "theme": "dark"
 }
 
 # 支持的图像格式
-SUPPORTED_FORMATS = [".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp", ".raw", ".cr2", ".nef"]
+SUPPORTED_FORMATS = [".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp", ".tif"]
 
 # 3D导出格式
 EXPORT_3D_FORMATS = [".obj", ".gltf", ".glb", ".fbx", ".stl"]

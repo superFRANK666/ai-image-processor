@@ -215,9 +215,7 @@ class NLPColorParser:
                 print(f"加载本地模型: {local_model_path}")
                 self.text_encoder = SentenceTransformer(str(local_model_path))
             else:
-                # 尝试从网络加载
-                print("本地模型不存在，尝试从网络加载...")
-                self.text_encoder = SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')
+                self.text_encoder = None
         except Exception as e:
             print(f"警告: 无法加载文本编码器: {e}")
             self.text_encoder = None
@@ -234,7 +232,10 @@ class NLPColorParser:
             # 创建本地分析器
             local_analyzer = LocalLLMColorAnalyzer(
                 model_name=model_name,
-                device=device
+                device=device,
+                quantization_config=llm_config.get("quantization"),
+                max_memory=llm_config.get("max_memory"),
+                offload_folder=llm_config.get("offload_folder"),
             )
 
             # 用异步包装器包装
@@ -277,7 +278,7 @@ class NLPColorParser:
         # 优先使用大模型分析
         if self.use_llm and self.llm_analyzer:
             try:
-                result = self.llm_analyzer.analyze(original_text)
+                result = self.llm_analyzer.analyze_sync(original_text)
 
                 if result.get("is_color_related", False):
                     print(f"[LLM分析] {result.get('reasoning', '无推理信息')}")

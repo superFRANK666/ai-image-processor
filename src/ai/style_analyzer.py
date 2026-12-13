@@ -5,7 +5,7 @@
 import numpy as np
 import cv2
 from typing import Dict, List, Any, Optional
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 
 from .image_retrieval import ImageFeatureExtractor
 
@@ -49,7 +49,7 @@ class StyleAnalyzer:
             self.extractor = feature_extractor
         else:
             self.extractor = ImageFeatureExtractor()
-            self.extractor._init_model()
+        self.extractor._init_model()
             
         # 缓存文本Embedding
         self.style_embeddings = None
@@ -62,8 +62,8 @@ class StyleAnalyzer:
             return
             
         try:
-            self.style_embeddings = self.extractor.model.encode(self.STYLE_PROMPTS)
-            self.content_embeddings = self.extractor.model.encode(self.CONTENT_PROMPTS)
+            self.style_embeddings = self.extractor.model.encode(self.STYLE_PROMPTS, normalize_embeddings=True)
+            self.content_embeddings = self.extractor.model.encode(self.CONTENT_PROMPTS, normalize_embeddings=True)
         except Exception as e:
             print(f"预计算Embedding失败: {e}")
 
@@ -175,7 +175,7 @@ class StyleAnalyzer:
             img_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
             from PIL import Image
             pil_img = Image.fromarray(img_rgb)
-            img_emb = self.extractor.model.encode(pil_img)
+            img_emb = self.extractor.image_model.encode(pil_img, normalize_embeddings=True)
             
             # 计算相似度
             style_sim = np.dot(self.style_embeddings, img_emb)

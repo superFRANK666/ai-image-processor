@@ -2,71 +2,29 @@
 图像库管理对话框
 用于管理、浏览、删除和导入图像库资源
 """
+from __future__ import annotations
 import os
 from pathlib import Path
-from typing import Optional, List, Dict, Any
-import numpy as np
 import cv2
-import sys
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 from ..utils.image_io import imread as imread_safe
 
+from .thumbnails import load_thumbnail
 from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QListWidget, QListWidgetItem, QLineEdit,
-    QMessageBox, QFileDialog, QSplitter, QGroupBox, QFormLayout,
-    QProgressBar, QMenu
+    QMessageBox, QSplitter, QGroupBox, QFormLayout,
+    QMenu
 )
-from PySide6.QtCore import Qt, Signal, QSize, QThread
-from PySide6.QtGui import QIcon, QPixmap, QImage, QAction, QCursor
+from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtGui import QIcon, QPixmap, QImage
 
 # 使用相对导入项目模块
-from ..ai import ImageIndexDatabase
-from ..core.config import SUPPORTED_FORMATS
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from ..ai import ImageIndexDatabase
 from .image_picker_dialog import pick_images
-
-class ThumbnailLoader(QThread):
-    """后台加载缩略图线程"""
-    thumbnail_loaded = Signal(str, QIcon)  # id, icon
-
-    def __init__(self, images_data, icon_size=120):
-        super().__init__()
-        self.images_data = images_data
-        self.icon_size = icon_size
-        self._is_running = True
-
-    def run(self):
-        for img_data in self.images_data:
-            if not self._is_running:
-                break
-            
-            img_id = img_data['id']
-            path = img_data['path']
-            
-            try:
-                # 简单缓存检查（这里暂不实现复杂缓存，直接加载）
-                image = imread_safe(path)
-                if image is not None:
-                    # 调整大小
-                    h, w = image.shape[:2]
-                    scale = self.icon_size / max(h, w)
-                    new_w, new_h = int(w * scale), int(h * scale)
-                    image = cv2.resize(image, (new_w, new_h))
-                    
-                    # 转 RGB
-                    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                    h, w, ch = image.shape
-                    bytes_per_line = ch * w
-                    q_image = QImage(image.data, w, h, bytes_per_line, QImage.Format_RGB888).copy()
-                    pixmap = QPixmap.fromImage(q_image)
-                    
-                    self.thumbnail_loaded.emit(img_id, QIcon(pixmap))
-            except Exception:
-                pass
-                
-    def stop(self):
-        self._is_running = False
 
 class LibraryManagerDialog(QDialog):
     """图像库管理器"""
@@ -82,7 +40,6 @@ class LibraryManagerDialog(QDialog):
         
         self.current_page = 0
         self.page_size = 50
-        self.loader_thread = None
         
         self._setup_ui()
         self.refresh_library()
@@ -206,11 +163,6 @@ class LibraryManagerDialog(QDialog):
         self.lbl_filename.setText("-")
         self.img_preview.setText("无预览")
         
-        # 停止之前的加载线程
-        if self.loader_thread and self.loader_thread.isRunning():
-            self.loader_thread.stop()
-            self.loader_thread.wait()
-            
         offset = page_index * self.page_size
         
         # 判断是全部列表还是搜索结果（这里简化逻辑，暂只支持全部）
@@ -245,11 +197,9 @@ class LibraryManagerDialog(QDialog):
             item.setToolTip(path)
             self.list_widget.addItem(item)
             
-        # 启动后台加载缩略图
-        self.loader_thread = ThumbnailLoader(self.images_data)
-        self.loader_thread.thumbnail_loaded.connect(self._update_item_icon)
-        self.loader_thread.start()
-        
+        for img in self.images_data:
+            load_thumbnail(img["id"], img["path"], 120, self._update_item_icon)
+
         self.status_bar.setText(f"已加载 {len(self.images_data)} 张图片")
         
     def _update_item_icon(self, img_id, icon):
@@ -258,7 +208,7 @@ class LibraryManagerDialog(QDialog):
             item = self.list_widget.item(i)
             data = item.data(Qt.UserRole)
             if data['id'] == img_id:
-                item.setIcon(icon)
+                item.setIcon(QIcon(QPixmap.fromImage(icon)))
                 break
                 
     def _prev_page(self):
@@ -316,11 +266,9 @@ class LibraryManagerDialog(QDialog):
         files = pick_images(self.image_db, multi_select=True, parent=self)
 
         if files:
+            self.accept()
             self.import_requested.emit(files)
-            # 这里的导入是在主窗口处理的，可能需要一点时间
-            # 可以暂时在状态栏提示
-            self.status_bar.setText("正在后台导入...")
-            
+
     def _on_delete_clicked(self):
         """删除选中"""
         items = self.list_widget.selectedItems()
@@ -369,15 +317,3 @@ class LibraryManagerDialog(QDialog):
             subprocess.Popen(["open", path])
         else:
             subprocess.Popen(["xdg-open", path])
-    
-    def closeEvent(self, event):
-        """关闭事件 - 确保线程正确停止"""
-        if self.loader_thread and self.loader_thread.isRunning():
-            print("[LibraryManagerDialog] 停止缩略图加载线程...")
-            self.loader_thread.stop()
-            if not self.loader_thread.wait(3000):
-                print("[LibraryManagerDialog] 警告: 线程等待超时，强制终止")
-                self.loader_thread.terminate()
-                self.loader_thread.wait()
-        event.accept()
-

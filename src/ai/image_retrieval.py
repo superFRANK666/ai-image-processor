@@ -14,9 +14,7 @@ import json
 import hashlib
 from dataclasses import dataclass, field
 import cv2
-import os
 import logging
-import sys
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 from ..utils.image_io import imread as imread_safe
@@ -27,7 +25,6 @@ logger = logging.getLogger(__name__)
 
 try:
     import chromadb
-    from chromadb.config import Settings
 except ImportError:
     chromadb = None
 
@@ -238,6 +235,7 @@ class ImageFeatureExtractor:
         self.local_model_path = local_model_path
         self.enable_preprocessing = enable_preprocessing
         self.model = None
+        self.image_model = None
         self.embedding_dim = 512
         self._model_init_attempted = False
         self._is_multilingual = False  # 标记是否为多语言模型
@@ -267,51 +265,31 @@ class ImageFeatureExtractor:
             print("警告: 无法加载文本编码器: No module named 'sentence_transformers'")
             return
 
-        # 尝试加载模型的顺序
-        models_to_try = []
+        # 多语言模型只包含文本编码器，图片使用配套 CLIP 视觉编码器。
+        # 加载本地目录或已有缓存，下载交给安装脚本，不修改进程级离线设置。
+        base = Path(__file__).resolve().parents[2] / "models"
+        visual = base / "clip-ViT-B-32"
+        text = self.local_model_path or MULTILINGUAL_CLIP_MODELS.get(self.model_name)
+        try:
+            def load(path):
+                return SentenceTransformer(str(path), local_files_only=True)
 
-        if self.local_model_path:
-            models_to_try.append(("local", self.local_model_path))
-
-        # 根据配置添加在线模型
-        if self.model_name in MULTILINGUAL_CLIP_MODELS:
-            models_to_try.append(("online", MULTILINGUAL_CLIP_MODELS[self.model_name]))
-        else:
-            # 默认尝试多语言模型
-            models_to_try.append(("online", MULTILINGUAL_CLIP_MODELS["multilingual"]))
-            models_to_try.append(("online", MULTILINGUAL_CLIP_MODELS["english"]))
-
-        for source, model_path in models_to_try:
-            try:
-                print(f"尝试加载CLIP模型: {model_path} ({source})")
-
-                # 对于在线模型，允许下载
-                if source == "online":
-                    os.environ.pop('HF_HUB_OFFLINE', None)
-                    os.environ.pop('TRANSFORMERS_OFFLINE', None)
-                else:
-                    os.environ['HF_HUB_OFFLINE'] = '1'
-                    os.environ['TRANSFORMERS_OFFLINE'] = '1'
-
-                self.model = SentenceTransformer(model_path)
-                self.embedding_dim = self.model.get_sentence_embedding_dimension()
-
-                # 检测是否为多语言模型
-                if "multilingual" in model_path.lower():
-                    self._is_multilingual = True
-
-                print(f"CLIP模型加载成功: {model_path}")
-                print(f"  - 多语言支持: {'是' if self._is_multilingual else '否'}")
-                print(f"  - 特征维度: {self.embedding_dim}")
-                return
-
-            except Exception as e:
-                logger.error(f"模型加载失败 ({model_path}): {e}")
-                print(f"模型加载失败 ({model_path}): {e}")
-                continue
-
-        print("所有CLIP模型加载失败, 将使用传统特征提取")
-        self.model = None
+            multilingual = "multilingual" in str(text).lower()
+            if multilingual:
+                image_model = load(visual if visual.exists() else MULTILINGUAL_CLIP_MODELS["english"])
+                try:
+                    text_model = load(text)
+                except Exception:
+                    logger.warning("多语言文本模型不可用，使用英文 CLIP")
+                    text_model = image_model
+                    multilingual = False
+            else:
+                image_model = text_model = load(text)
+            self.image_model = image_model
+            self.model = text_model
+            self._is_multilingual = multilingual
+        except Exception as exc:
+            logger.warning("CLIP 不可用，使用本地传统特征: %s", exc)
 
     def extract_features(self, image: np.ndarray, image_path: str = "",
                         use_enhancement: bool = True) -> ImageFeature:
@@ -374,7 +352,7 @@ class ImageFeatureExtractor:
                 pil_image = Image.fromarray(image_rgb)
 
                 # 使用CLIP编码图像
-                embedding = self.model.encode(pil_image)
+                embedding = self.image_model.encode(pil_image, normalize_embeddings=True)
                 return embedding
             except Exception as e:
                 logger.error(f"语义特征提取失败: {e}")
@@ -644,18 +622,20 @@ class ImageIndexDatabase:
 
         # 存储到数据库
         if self.collection is not None:
-            # 先尝试删除已存在的记录（避免重复）
-            try:
-                self.collection.delete(ids=[image_id])
-            except Exception:
-                pass
-
-            self.collection.add(
+            existing = self.collection.get(ids=[image_id], include=["metadatas"])
+            if existing["ids"]:
+                metadata = {**existing["metadatas"][0], **metadata}
+            self.collection.upsert(
                 ids=[image_id],
                 embeddings=[features.embedding.tolist()],
                 metadatas=[metadata]
             )
         else:
+            for item in self.memory_index:
+                if item["id"] == image_id:
+                    metadata = {**item["metadata"], **metadata}
+                    break
+            self.remove_image(image_id)
             self.memory_index.append({
                 "id": image_id,
                 "embedding": features.embedding,
@@ -681,78 +661,24 @@ class ImageIndexDatabase:
             self.feature_extractor._init_model()
 
         if self.feature_extractor.model is None:
-            print("警告: CLIP模型未加载，无法重建语义索引")
-            return 0
+            raise RuntimeError("请先下载 CLIP 图像模型再重建语义索引")
 
-        # 获取所有现有图片
-        all_images = []
+        # 先取路径快照；无需把所有图片的高维向量和统计特征常驻内存。
         if self.collection is not None:
-            try:
-                results = self.collection.get(include=['metadatas'])
-                if results and results['ids']:
-                    for i, image_id in enumerate(results['ids']):
-                        if image_id.startswith("__group__"):
-                            continue
-                        metadata = results['metadatas'][i]
-                        path = metadata.get("path", "")
-                        if path and Path(path).exists():
-                            all_images.append({
-                                "id": image_id,
-                                "path": path,
-                                "group": metadata.get("group", "默认"),
-                                "name": metadata.get("name", "")
-                            })
-            except Exception as e:
-                print(f"获取图片列表失败: {e}")
-                return 0
-
-        total = len(all_images)
-        print(f"[重建索引] 开始重建 {total} 张图片的特征索引...")
-
+            rows = self.collection.get(where={"path": {"$ne": ""}}, include=["metadatas"])
+            images = [(m["path"], m.get("group", "默认")) for m in rows["metadatas"]]
+        else:
+            images = [(m["path"], m.get("group", "默认")) for m in
+                      (item["metadata"] for item in self.memory_index) if m.get("path")]
         rebuilt = 0
-        for i, img_info in enumerate(all_images):
+        for index, (path, group) in enumerate(images, 1):
             try:
-                image = cv2.imread(img_info["path"])
-                if image is None:
-                    continue
-
-                # 重新提取特征并更新
-                features = self.feature_extractor.extract_features(image, img_info["path"])
-
-                # 更新数据库
-                if self.collection is not None:
-                    # 删除旧记录
-                    self.collection.delete(ids=[img_info["id"]])
-
-                    # 添加新记录 (包含所有新特征)
-                    metadata = {
-                        "path": img_info["path"],
-                        "group": img_info["group"],
-                        "name": img_info["name"],
-                        "color_histogram": json.dumps(features.color_histogram.tolist()),
-                        "dominant_colors": json.dumps(features.dominant_colors),
-                        # 新增特征存储
-                        "texture_features": json.dumps(features.texture_features.tolist()) if features.texture_features.size > 0 else "[]",
-                        "edge_features": json.dumps(features.edge_features.tolist()) if features.edge_features.size > 0 else "[]",
-                        **features.metadata
-                    }
-                    self.collection.add(
-                        ids=[img_info["id"]],
-                        embeddings=[features.embedding.tolist()],
-                        metadatas=[metadata]
-                    )
-
+                self.add_image(path, group=group)
                 rebuilt += 1
-
-                if progress_callback:
-                    progress_callback(i + 1, total)
-
-                print(f"  [{i+1}/{total}] 已重建: {Path(img_info['path']).name}")
-
-            except Exception as e:
-                print(f"  [{i+1}/{total}] 失败: {img_info['path']} - {e}")
-
-        print(f"[重建索引] 完成，成功重建 {rebuilt}/{total} 张图片")
+            except Exception:
+                logger.exception("重建失败 %s", path)
+            if progress_callback:
+                progress_callback(index, len(images))
         return rebuilt
 
     def search_similar(self, query_image: np.ndarray, top_k: int = 5,
@@ -775,7 +701,7 @@ class ImageIndexDatabase:
             results = self.collection.query(
                 query_embeddings=[query_features.embedding.tolist()],
                 n_results=top_k,
-                where=filter_criteria
+                where=filter_criteria or {"path": {"$ne": ""}}
             )
 
             similar_images = []
@@ -802,6 +728,8 @@ class ImageIndexDatabase:
 
         similarities = []
         for item in self.memory_index:
+            if not item["metadata"].get("path"):
+                continue
             sim = np.dot(query_embedding, item["embedding"])
             similarities.append((sim, item))
 
@@ -868,7 +796,7 @@ class ImageIndexDatabase:
                     search_query = self._translate_to_english(text_query)
                     print(f"[搜索] 使用CLIP语义搜索: {text_query} -> {search_query}")
 
-                text_embedding = self.feature_extractor.model.encode(search_query)
+                text_embedding = self.feature_extractor.model.encode(search_query, normalize_embeddings=True)
 
                 if self.collection is not None:
                     # 获取更多候选结果用于多特征重排序
@@ -899,7 +827,7 @@ class ImageIndexDatabase:
                             "path": metadata.get("path", ""),
                             "semantic_similarity": semantic_similarity,
                             "metadata": metadata,
-                            "embedding": query_results.get('embeddings', [[]])[0][i] if query_results.get('embeddings') else None
+                            "embedding": query_results.get('embeddings', [[]])[0][i] if query_results.get('embeddings') is not None else None
                         })
 
                     # 3. 多特征综合评分
@@ -1384,65 +1312,12 @@ class ImageIndexDatabase:
     def get_image_count(self) -> int:
         """获取索引中的图像数量"""
         if self.collection is not None:
-            return self.collection.count()
-        return len(self.memory_index)
+            markers = self.collection.get(where={"__is_group_marker__": "true"}, include=[])
+            return self.collection.count() - len(markers["ids"])
+        return sum(bool(item["metadata"].get("path")) for item in self.memory_index)
 
-    def get_all_images(self, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
-        """
-        获取所有图像列表（支持分页）
-        
-        Args:
-            limit: 返回数量限制
-            offset: 偏移量
-            
-        Returns:
-            图像数据列表
-        """
-        if self.collection is not None:
-            # ChromaDB v0.4+ API
-            try:
-                # 注意: ChromaDB 的 get 方法参数可能通过 limit/offset 控制
-                results = self.collection.get(
-                    limit=limit,
-                    offset=offset,
-                    include=['metadatas', 'embeddings']
-                )
-                
-                images = []
-                if results and 'ids' in results:
-                    ids = results['ids']
-                    if ids is not None and len(ids) > 0:
-                        for i, image_id in enumerate(ids):
-                            metadata = results['metadatas'][i]
-                            
-                            embedding_val = None
-                            embeddings = results.get('embeddings')
-                            if embeddings is not None and len(embeddings) > i:
-                                embedding_val = embeddings[i]
-
-                            images.append({
-                                "id": image_id,
-                                "path": metadata.get("path", ""),
-                                "metadata": metadata,
-                                "embedding": embedding_val
-                            })
-                return images
-            except Exception as e:
-                print(f"获取图像列表失败: {e}")
-                return []
-        else:
-            # 内存索引分页
-            start = offset
-            end = min(offset + limit, len(self.memory_index))
-            results = []
-            for item in self.memory_index[start:end]:
-                results.append({
-                    "id": item["id"],
-                    "path": item["metadata"].get("path", ""),
-                    "metadata": item["metadata"],
-                    "embedding": item["embedding"]
-                })
-            return results
+    def get_all_images(self, limit=100, offset=0):
+        return self.get_images_by_group("全部", limit, offset)
 
     def remove_image(self, image_id: str):
         """从索引中删除图像"""
@@ -1535,7 +1410,7 @@ class ImageIndexDatabase:
                 print(f"删除分组失败: {e}")
         else:
             # 内存模式
-            for item in self.memory_index:
+            for item in list(self.memory_index):
                 if item['metadata'].get('group') == group_name:
                     if item['metadata'].get('__is_group_marker__') == 'true':
                         self.memory_index.remove(item)
@@ -1586,10 +1461,12 @@ class ImageIndexDatabase:
         """按分组获取图像（排除分组标记）"""
         if self.collection is not None:
             # 使用 where 过滤
-            where_filter = {"group": group} if group != "全部" else None
+            where_filter = {"path": {"$ne": ""}}
+            if group != "全部":
+                where_filter = {"$and": [where_filter, {"group": group}]}
             try:
                 results = self.collection.get(
-                    limit=limit + 10,  # 多取一些以补偿被过滤的标记
+                    limit=limit,
                     offset=offset,
                     where=where_filter,
                     include=['metadatas', 'embeddings']

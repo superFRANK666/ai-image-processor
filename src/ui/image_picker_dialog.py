@@ -2,21 +2,19 @@
 统一的图像选择对话框
 支持从文件系统或图像库选择图片
 """
-import numpy as np
 from typing import List, Dict, Any, Optional, TYPE_CHECKING
 from pathlib import Path
-import cv2
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
-from ..utils.image_io import imread as imread_safe
 
+from .thumbnails import load_thumbnail
 from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QTabWidget, QGridLayout, QScrollArea, QLineEdit,
     QFileDialog
 )
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap, QImage
+from PySide6.QtGui import QPixmap
 
 # 类型检查时导入
 if TYPE_CHECKING:
@@ -71,23 +69,14 @@ class SelectableImageThumbnail(QWidget):
         layout.addWidget(self.name_label)
 
     def _load_thumbnail(self, size: int):
-        try:
-            image = imread_safe(self.image_path)
-            if image is not None:
-                # 保持比例缩放
-                h, w = image.shape[:2]
-                scale = size / max(h, w)
-                new_w, new_h = int(w * scale), int(h * scale)
-                image = cv2.resize(image, (new_w, new_h))
+        self.img_label.setText("…")
+        load_thumbnail(self.image_path, self.image_path, size, self._show_thumbnail)
 
-                rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                img_data = np.ascontiguousarray(rgb).copy()
-                q_image = QImage(img_data.data, new_w, new_h, new_w * 3, QImage.Format_RGB888)
-                self.img_label.setPixmap(QPixmap.fromImage(q_image.copy()))
-            else:
-                self.img_label.setText("Err")
-        except Exception:
-            self.img_label.setText("Err")
+    def _show_thumbnail(self, path, image):
+        if image.isNull():
+            self.img_label.setText("无法读取")
+        else:
+            self.img_label.setPixmap(QPixmap.fromImage(image))
 
     def set_selected(self, selected: bool):
         """设置选中状态"""

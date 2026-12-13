@@ -2,6 +2,7 @@
 主窗口
 AI全模态影像处理软件主界面
 """
+
 import sys
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
@@ -11,12 +12,23 @@ import numpy as np
 from ..utils.image_io import imread as imread_safe, imwrite as imwrite_safe
 
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
-    QTabWidget, QToolBar, QStatusBar, QFileDialog, QMessageBox,
-    QProgressBar, QLabel, QApplication, QScrollArea
+    QMainWindow,
+    QWidget,
+    QHBoxLayout,
+    QSplitter,
+    QTabWidget,
+    QToolBar,
+    QStatusBar,
+    QFileDialog,
+    QMessageBox,
+    QProgressBar,
+    QLabel,
+    QApplication,
+    QScrollArea,
+    QPushButton,
 )
 from PySide6.QtCore import Qt, QThread, Signal, QSize, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QFont
+from PySide6.QtGui import QAction, QKeySequence
 
 from .image_viewer import ImageViewer
 from .color_grading_panel import ColorGradingPanel
@@ -32,42 +44,34 @@ from ..core.model_manager import ModelManager
 
 # 延迟导入 AI 模块（类型检查时导入,运行时延迟）
 if TYPE_CHECKING:
-    from ..ai import ColorGradingEngine, NLPColorParser, AGICamera, ImageIndexDatabase, StyleAnalyzer
+    from ..ai import ImageIndexDatabase
 
 
 class ProcessingThread(QThread):
     """后台处理线程"""
-    finished = Signal(object)
-    progress = Signal(int)
-    error = Signal(str)
 
-    def __init__(self, func, *args, **kwargs):
+    progress = Signal(int)
+
+    def __init__(self, func, callback, kind):
         super().__init__()
         self.func = func
-        self.args = args
-        self.kwargs = kwargs
-        self._is_running = False
-        self._stop_requested = False
+        self.callback = callback
+        self.kind = kind
+        self.result = None
+        self.error = None
+        self.cancelled = False
 
     def run(self):
-        self._is_running = True
         try:
-            result = self.func(*self.args, **self.kwargs)
-            if not self._stop_requested:
-                self.finished.emit(result)
-        except (RuntimeError, ValueError, OSError, ImportError) as e:
-            # 捕获常见的应用程序错误,不捕获系统信号
-            if not self._stop_requested:
-                self.error.emit(str(e))
-        finally:
-            self._is_running = False
+            self.result = self.func()
+            self.cancelled = self.isInterruptionRequested()
+        except InterruptedError:
+            self.cancelled = True
+        except Exception as exc:
+            import logging
 
-    def is_running(self) -> bool:
-        return self._is_running
-    
-    def request_stop(self):
-        """请求线程停止"""
-        self._stop_requested = True
+            logging.exception("后台任务失败")
+            self.error = str(exc) or type(exc).__name__
 
 
 class MainWindow(QMainWindow):
@@ -75,6 +79,7 @@ class MainWindow(QMainWindow):
 
     # 历史记录最大数量
     MAX_HISTORY = 20
+    HISTORY_BYTES = 192 * 1024 * 1024
 
     def __init__(self):
         super().__init__()
@@ -86,20 +91,18 @@ class MainWindow(QMainWindow):
         self.thread: Optional[ProcessingThread] = None
 
         # 历史记录栈（用于撤销功能）
-        # 每个记录包含: {'image': np.ndarray, 'params': ColorGradingParams}
         self._history_stack = []
+        self._redo_stack = []
+        self._pending_grade = None
+        self._closing = False
+        self.setAcceptDrops(True)
         self._current_params = None  # 当前调色参数
 
         # 使用 ModelManager 统一管理 AI 模型
         self.model_manager = ModelManager(self)
         self._register_models()
 
-        # AI引擎引用（通过 ModelManager 获取）
-        self.color_engine: Optional[ColorGradingEngine] = None
-        self.nlp_parser: Optional[NLPColorParser] = None
-        self.agi_camera: Optional[AGICamera] = None
         self.image_db: Optional[ImageIndexDatabase] = None
-        self.style_analyzer: Optional['StyleAnalyzer'] = None
 
         # 连接 ModelManager 信号
         self.model_manager.model_loaded.connect(self._on_model_loaded)
@@ -112,6 +115,7 @@ class MainWindow(QMainWindow):
         self._setup_toolbar()
         self._setup_statusbar()
         self._connect_signals()
+        self.color_panel.setEnabled(False)
 
         # 应用样式
         self.setStyleSheet(get_dark_style())
@@ -123,23 +127,24 @@ class MainWindow(QMainWindow):
     def _register_models(self):
         """注册所有 AI 模型到 ModelManager"""
         # 注册调色引擎
-        self.model_manager.register_model('color_engine', self._create_color_engine)
+        self.model_manager.register_model("color_engine", self._create_color_engine)
 
         # 注册 NLP 解析器
-        self.model_manager.register_model('nlp_parser', self._create_nlp_parser)
+        self.model_manager.register_model("nlp_parser", self._create_nlp_parser)
 
         # 注册 AGI 相机
-        self.model_manager.register_model('agi_camera', self._create_agi_camera)
+        self.model_manager.register_model("agi_camera", self._create_agi_camera)
 
         # 注册图像数据库
-        self.model_manager.register_model('image_db', self._create_image_db)
+        self.model_manager.register_model("image_db", self._create_image_db)
 
         # 注册风格分析器
-        self.model_manager.register_model('style_analyzer', self._create_style_analyzer)
+        self.model_manager.register_model("style_analyzer", self._create_style_analyzer)
 
     def _create_color_engine(self):
         """创建调色引擎实例"""
         from ..ai import ColorGradingEngine
+
         return ColorGradingEngine()
 
     def _create_nlp_parser(self):
@@ -161,32 +166,29 @@ class MainWindow(QMainWindow):
     def _create_agi_camera(self):
         """创建 AGI 相机实例"""
         from ..ai import AGICamera
+
         return AGICamera()
 
     def _create_image_db(self):
         """创建图像数据库实例"""
         from ..ai import ImageIndexDatabase
+
         return ImageIndexDatabase(IMAGE_INDEX_DIR)
 
     def _create_style_analyzer(self):
         """创建风格分析器实例"""
         from ..ai import StyleAnalyzer
-        # 确保 image_db 已加载
-        if not self.image_db:
-            self.image_db = self.model_manager.get_model('image_db')
-            if not self.image_db:
-                self.model_manager.load_model_sync('image_db')
-                self.image_db = self.model_manager.get_model('image_db')
+
         return StyleAnalyzer(self.image_db.feature_extractor)
 
     def _on_loading_started(self, model_name: str):
         """模型开始加载时的回调"""
         display_names = {
-            'color_engine': '调色引擎',
-            'nlp_parser': '语义理解模型',
-            'agi_camera': '3D处理模块',
-            'image_db': '图像数据库',
-            'style_analyzer': '风格分析模型'
+            "color_engine": "调色引擎",
+            "nlp_parser": "语义理解模型",
+            "agi_camera": "3D处理模块",
+            "image_db": "图像数据库",
+            "style_analyzer": "风格分析模型",
         }
         display_name = display_names.get(model_name, model_name)
         self.statusbar.showMessage(f"正在加载{display_name}...")
@@ -194,73 +196,51 @@ class MainWindow(QMainWindow):
     def _on_model_loaded(self, model_name: str):
         """模型加载完成时的回调"""
         display_names = {
-            'color_engine': '调色引擎',
-            'nlp_parser': '语义模型',
-            'agi_camera': '3D模块',
-            'image_db': '图像数据库',
-            'style_analyzer': '风格分析模型'
+            "color_engine": "调色引擎",
+            "nlp_parser": "语义模型",
+            "agi_camera": "3D模块",
+            "image_db": "图像数据库",
+            "style_analyzer": "风格分析模型",
         }
         display_name = display_names.get(model_name, model_name)
 
-        # 更新实例引用
         model = self.model_manager.get_model(model_name)
-        if model_name == 'color_engine':
-            self.color_engine = model
-        elif model_name == 'nlp_parser':
-            self.nlp_parser = model
-        elif model_name == 'agi_camera':
-            self.agi_camera = model
-        elif model_name == 'image_db':
+        if model_name == "image_db":
             self.image_db = model
-            # 通知相关面板
-            if hasattr(self, 'library_panel'):
-                self.library_panel.set_database(self.image_db)
-            if hasattr(self, 'agi_panel'):
-                self.agi_panel.set_database(self.image_db)
-        elif model_name == 'style_analyzer':
-            self.style_analyzer = model
+            self.library_panel.set_database(model)
+            self.agi_panel.set_database(model)
 
-        self.statusbar.showMessage(f"{display_name}已加载", 2000)
+        if model_name == "image_db" and model.collection is None:
+            self.statusbar.showMessage(
+                "图库使用临时内存索引，关闭后不会保留。请检查 ChromaDB 安装", 8000
+            )
+        else:
+            self.statusbar.showMessage(f"{display_name}已加载", 2000)
 
     def _on_model_failed(self, model_name: str, error_msg: str):
         """模型加载失败时的回调"""
-        QMessageBox.warning(self, "模型加载失败", f"加载 {model_name} 时出错:\n{error_msg}")
+        QMessageBox.warning(
+            self, "模型加载失败", f"加载 {model_name} 时出错:\n{error_msg}"
+        )
         self.statusbar.showMessage(f"加载 {model_name} 失败", 3000)
 
-    def _ensure_model(self, model_name: str):
-        """确保模型已加载（同步方式,会阻塞）"""
-        if not self.model_manager.is_loaded(model_name):
-            self.model_manager.load_model_sync(model_name)
-
-        # 同步加载后手动更新实例引用(因为同步加载不会触发信号)
-        model = self.model_manager.get_model(model_name)
-        if model:
-            if model_name == 'color_engine':
-                self.color_engine = model
-            elif model_name == 'nlp_parser':
-                self.nlp_parser = model
-            elif model_name == 'agi_camera':
-                self.agi_camera = model
-            elif model_name == 'image_db':
-                self.image_db = model
-            elif model_name == 'style_analyzer':
-                self.style_analyzer = model
-
-    def _ensure_model_async(self, model_name: str):
-        """确保模型已加载（异步方式,不阻塞）"""
-        if not self.model_manager.is_loaded(model_name):
-            self.model_manager.load_model_async(model_name)
+    def _model(self, name):
+        # 除图库外，模型均由串行工作线程按需加载。
+        model = self.model_manager.load_model_sync(name)
+        if model is None:
+            raise RuntimeError(f"无法加载 {name}，请检查依赖和模型文件")
+        return model
 
     def _deferred_init(self):
-        """延迟初始化（窗口显示后执行）"""
-        # 后台异步加载图像数据库（不阻塞UI）
-        self.statusbar.showMessage("正在后台加载图像数据库...", 2000)
-        self.model_manager.load_model_async('image_db')
+        if not self._closing and self.image_db is None:
+            self.model_manager.load_model_async("image_db")
 
-    def _background_load_db(self):
-        """后台加载数据库（已弃用,使用 ModelManager 替代）"""
-        pass
-
+    def _library_ready(self):
+        if self.image_db is not None:
+            return True
+        self._deferred_init()
+        self.statusbar.showMessage("图库正在加载，请稍后重试", 3000)
+        return False
 
     def _setup_ui(self):
         """设置UI布局"""
@@ -286,7 +266,7 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self.image_viewer)
 
         # 右侧: 功能面板
-        right_panel = QTabWidget()
+        self.tabs = right_panel = QTabWidget()
         right_panel.setMinimumWidth(450)  # 增大最小宽度以容纳更大的预览区域
         right_panel.setMaximumWidth(600)  # 增大最大宽度
 
@@ -356,6 +336,13 @@ class MainWindow(QMainWindow):
         undo_action.setShortcut(QKeySequence.Undo)
         undo_action.triggered.connect(self.undo)
         edit_menu.addAction(undo_action)
+        self.undo_action = undo_action
+        undo_action.setIconText("撤销")
+        self.redo_action = QAction("重做", self)
+        self.redo_action.setShortcut(QKeySequence.Redo)
+        self.redo_action.triggered.connect(self.redo)
+        edit_menu.addAction(self.redo_action)
+        self._update_actions()
 
         reset_action = QAction("重置", self)
         reset_action.setShortcut("Ctrl+R")
@@ -381,7 +368,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction(fit_action)
 
         view_menu.addSeparator()
-        
+
         manage_library_action = QAction("管理图像库...", self)
         manage_library_action.triggered.connect(self.open_library_manager)
         view_menu.addAction(manage_library_action)
@@ -415,10 +402,8 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
 
         # 撤销
-        undo_btn = QAction("撤销", self)
-        undo_btn.setToolTip("撤销 (Ctrl+Z)")
-        undo_btn.triggered.connect(self.undo)
-        toolbar.addAction(undo_btn)
+        toolbar.addAction(self.undo_action)
+        toolbar.addAction(self.redo_action)
 
         # 重置
         reset_btn = QAction("重置", self)
@@ -435,6 +420,8 @@ class MainWindow(QMainWindow):
         compare_btn.triggered.connect(self.toggle_compare)
         toolbar.addAction(compare_btn)
         self.compare_btn = compare_btn
+        self.image_actions = [compare_btn, save_btn, reset_btn]
+        self._update_actions()
 
     def _setup_statusbar(self):
         """设置状态栏"""
@@ -450,6 +437,10 @@ class MainWindow(QMainWindow):
         self.progress_bar.setMaximumWidth(200)
         self.progress_bar.hide()
         self.statusbar.addPermanentWidget(self.progress_bar)
+        self.cancel_btn = QPushButton("取消")
+        self.cancel_btn.clicked.connect(self._cancel)
+        self.cancel_btn.hide()
+        self.statusbar.addPermanentWidget(self.cancel_btn)
 
     def _connect_signals(self):
         """连接信号"""
@@ -457,27 +448,34 @@ class MainWindow(QMainWindow):
         self.color_panel.params_changed.connect(self.apply_color_grading)
         self.color_panel.text_input_submitted.connect(self.process_text_command)
         self.color_panel.find_similar_requested.connect(self.find_similar_images)
-        self.color_panel.upload_reference_requested.connect(self.upload_and_apply_reference)
+        self.color_panel.upload_reference_requested.connect(
+            self.upload_and_apply_reference
+        )
 
         # AGI相机信号
+        self.agi_panel.export_animation_requested.connect(self.export_animation)
         self.agi_panel.generate_3d_requested.connect(self.generate_3d)
         self.agi_panel.generate_animation_requested.connect(self.generate_animation)
         self.agi_panel.object_selected.connect(self._on_object_selected)
         self.agi_panel.object_box_selected.connect(self._on_object_box_selected)
         self.agi_panel.object_path_selected.connect(self._on_object_path_selected)
         self.agi_panel.generate_object_3d_requested.connect(self._on_generate_object_3d)
-        self.agi_panel.generate_multiview_3d_requested.connect(self._on_generate_multiview_3d)
+        self.agi_panel.generate_multiview_3d_requested.connect(
+            self._on_generate_multiview_3d
+        )
         self.agi_panel.export_3d_model_requested.connect(self.export_3d_model)
 
-        # 图像库信号
-        # 图像库信号
-        self.library_panel.image_selected.connect(self.load_reference_image)
+        self.library_panel.search_requested.connect(self.search_library)
+        self.library_panel.rebuild_requested.connect(self.rebuild_library)
+        self.color_panel.reset_requested.connect(self.reset_image)
+        self.library_panel.image_selected.connect(self.load_image)
         self.library_panel.import_requested.connect(self.import_images)
-
 
     def open_image(self):
         """打开图像文件"""
         # 使用统一的图像选择对话框
+        if not self._idle():
+            return
         paths = pick_images(self.image_db, multi_select=False, parent=self)
 
         if paths and len(paths) > 0:
@@ -490,128 +488,133 @@ class MainWindow(QMainWindow):
         if folder_path:
             self.index_folder(folder_path)
 
-    def load_image(self, file_path: str):
-        """加载图像"""
-        try:
-            image = imread_safe(file_path)
-            if image is None:
-                raise ValueError("无法读取图像文件")
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if (
+            len(urls) == 1
+            and Path(urls[0].toLocalFile()).suffix.lower() in SUPPORTED_FORMATS
+        ):
+            event.acceptProposedAction()
 
-            self.current_image = image.copy()
-            self.original_image = image.copy()
-            self.current_file_path = file_path
+    def dropEvent(self, event):
+        self.load_image(event.mimeData().urls()[0].toLocalFile())
+        event.acceptProposedAction()
 
-            # 清空历史记录（新图像）
-            self._clear_history()
+    def load_image(self, file_path):
+        self._start(
+            lambda: imread_safe(file_path),
+            lambda image: self._opened(image, file_path),
+            "打开图片",
+        )
 
-            # 更新显示
-            self.update_image_display()
+    def _opened(self, image, path):
+        if image is None:
+            QMessageBox.warning(self, "打开失败", "无法读取图片，请检查文件格式和权限")
+            return
+        self.compare_btn.setChecked(False)
+        self.toggle_compare(False)
+        self.current_file_path = path
+        self.original_image = image
+        self._history_stack.clear()
+        self._redo_stack.clear()
+        self._display(image, None)
+        self.image_viewer.fit_to_view()
+        self.color_panel.set_reference_status("", True)
+        self._update_info()
 
-            # 更新状态栏
-            h, w = image.shape[:2]
-            self.image_info_label.setText(f"{Path(file_path).name} | {w}x{h}")
+    def _update_info(self):
+        h, w = self.current_image.shape[:2]
+        self.image_info_label.setText(f"{Path(self.current_file_path).name} | {w}×{h}")
 
-            # 重置调色面板
+    def _display(self, image, params):
+        self.current_image = image
+        self.color_panel.setEnabled(True)
+        self._current_params = params
+        self.image_viewer.set_image(image)
+        self.agi_panel.set_image(image)
+        if params is None:
             self.color_panel.reset_params()
-
-            # 设置图像到AGI相机（仅当已加载时）
-            self.agi_panel.set_image(image)
-            if self.agi_camera is not None:
-                self.agi_camera.set_image(image)
-
-
-        except (ValueError, OSError, IOError) as e:
-            # 捕获文件读取和图像处理相关的错误
-            QMessageBox.critical(self, "错误", f"加载图像失败: {e}")
-
-    def update_image_display(self):
-        """更新图像显示"""
-        if self.current_image is not None:
-            self.image_viewer.set_image(self.current_image)
+        else:
+            self.color_panel.set_params(params)
+        self._update_actions()
 
     def save_image(self):
-        """保存图像"""
-        if self.current_image is None:
-            return
-
         if self.current_file_path:
-            imwrite_safe(self.current_file_path, self.current_image)
-            self.statusbar.showMessage("图像已保存", 3000)
+            self._save(self.current_file_path)
         else:
             self.save_image_as()
 
     def save_image_as(self):
-        """另存为"""
         if self.current_image is None:
             return
-
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "保存图像", "",
-            "JPEG (*.jpg *.jpeg);;PNG (*.png);;所有文件 (*.*)"
+        path, selected = QFileDialog.getSaveFileName(
+            self,
+            "另存为",
+            "",
+            "PNG (*.png);;JPEG (*.jpg *.jpeg);;WebP (*.webp);;TIFF (*.tiff)",
         )
+        if path:
+            if not Path(path).suffix:
+                path += selected.split("*")[1].split()[0].rstrip(")")
+                if (
+                    Path(path).exists()
+                    and QMessageBox.question(
+                        self, "覆盖文件", f"{path} 已存在，是否覆盖？"
+                    )
+                    != QMessageBox.Yes
+                ):
+                    return
+            self._save(path)
 
-        if file_path:
-            imwrite_safe(file_path, self.current_image)
-            self.current_file_path = file_path
-            self.statusbar.showMessage("图像已保存", 3000)
+    def _save(self, path):
+        image = self.current_image
+
+        def saved(ok):
+            if not ok:
+                QMessageBox.warning(
+                    self, "保存失败", "请检查文件格式、写入权限和磁盘空间"
+                )
+                return
+            self.current_file_path = path
+            self._update_info()
+            self.statusbar.showMessage(f"已保存到 {path}", 3000)
+
+        self._start(lambda: imwrite_safe(path, image), saved, "保存图片")
+
+    def _update_actions(self):
+        idle = self.thread is None
+        for action in getattr(self, "image_actions", []):
+            action.setEnabled(idle and self.current_image is not None)
+        self.undo_action.setEnabled(idle and bool(self._history_stack))
+        self.redo_action.setEnabled(idle and bool(self._redo_stack))
+
+    def _remember(self, stack):
+        # 图片发布后只读，历史记录共享原图，避免重复复制。
+        stack.append((self.current_image, self._current_params))
+        while (
+            len(stack) > self.MAX_HISTORY
+            or sum(img.nbytes for img, _ in stack if img is not self.original_image)
+            > self.HISTORY_BYTES
+        ):
+            stack.pop(0)
+
+    def _restore(self, source, target):
+        if source and self._idle():
+            self._remember(target)
+            self._display(*source.pop())
 
     def undo(self):
-        """撤销操作 - 返回上一步状态"""
-        if not self._history_stack:
-            # 没有历史记录，恢复到原始图像
-            if self.original_image is not None:
-                self.current_image = self.original_image.copy()
-                self.update_image_display()
-                self.color_panel.reset_params()
-                self._current_params = None
-                self.statusbar.showMessage("已恢复到原始图像", 2000)
-            return
+        self._restore(self._history_stack, self._redo_stack)
 
-        # 弹出上一步状态
-        prev_state = self._history_stack.pop()
-        self.current_image = prev_state['image'].copy()
-        self._current_params = prev_state['params']
-
-        # 更新显示
-        self.update_image_display()
-
-        # 更新调色面板参数
-        if self._current_params is not None:
-            self.color_panel.set_params(self._current_params)
-        else:
-            self.color_panel.reset_params()
-
-        self.statusbar.showMessage(f"已撤销 (剩余 {len(self._history_stack)} 步)", 2000)
-
-    def _save_history(self):
-        """保存当前状态到历史记录"""
-        if self.current_image is None:
-            return
-
-        # 保存当前状态
-        state = {
-            'image': self.current_image.copy(),
-            'params': self._current_params
-        }
-        self._history_stack.append(state)
-
-        # 限制历史记录数量
-        if len(self._history_stack) > self.MAX_HISTORY:
-            self._history_stack.pop(0)
-
-    def _clear_history(self):
-        """清空历史记录"""
-        self._history_stack.clear()
-        self._current_params = None
+    def redo(self):
+        self._restore(self._redo_stack, self._history_stack)
 
     def reset_image(self):
-        """重置图像"""
-        if self.original_image is not None:
-            self.current_image = self.original_image.copy()
-            self.update_image_display()
-            self.color_panel.reset_params()
-            # 清空历史记录
-            self._clear_history()
+        if self.original_image is not None and self._idle():
+            if self.current_image is not self.original_image:
+                self._remember(self._history_stack)
+                self._redo_stack.clear()
+            self._display(self.original_image, None)
 
     def toggle_compare(self, checked: bool):
         """切换对比视图"""
@@ -620,446 +623,248 @@ class MainWindow(QMainWindow):
         else:
             self.image_viewer.set_compare_mode(None, None)
 
-    # def toggle_library(self, checked: bool): # 移除旧的切换方法
-    #     """切换图像库显示"""
-    #     if checked:
-    #         self.library_dock.show()
-    #     else:
-    #         self.library_dock.hide()
+    def _idle(self):
+        if self.thread is not None or self._closing:
+            self.statusbar.showMessage("当前任务仍在处理，请稍后重试", 2500)
+            return False
+        return True
 
-    def _wait_for_thread(self):
-        """
-        等待当前线程完成
+    def _cancel(self):
+        if self.thread:
+            self.thread.requestInterruption()
+            self.cancel_btn.setEnabled(False)
+            self.statusbar.showMessage("将在当前图片处理完毕后停止…")
 
-        安全地等待工作线程结束,不使用危险的terminate()
-        如果线程无法正常结束,记录警告但不强制终止
-        """
-        if self.thread is not None and self.thread.isRunning():
-            print("[MainWindow] 等待旧线程完成...")
-            self.thread.request_stop()  # 请求停止
+    def _start(self, func, callback, kind, total=0):
+        if not self._idle():
+            return
+        if kind != "调色" and self.color_panel._debounce_timer.isActive():
+            self.statusbar.showMessage("正在更新调色预览，请完成后重试", 2500)
+            return
+        self.color_panel._debounce_timer.stop()
+        self.color_panel.setEnabled(kind == "调色")
+        self.agi_panel.setEnabled(False)
+        self.library_panel.setEnabled(False)
+        self.statusbar.showMessage(f"正在{kind}…")
+        self.cancel_btn.setEnabled(True)
+        self.cancel_btn.setVisible(total > 0)
+        self.progress_bar.setRange(0, total)
+        self.progress_bar.setValue(0)
+        self.progress_bar.show()
+        self.thread = ProcessingThread(func, callback, kind)
+        self.thread.progress.connect(self.progress_bar.setValue)
+        self.thread.finished.connect(self._finished)
+        self._update_actions()
+        self.thread.start()
 
-            # 增加等待时间到10秒,给线程足够时间清理资源
-            if not self.thread.wait(10000):  # 最多等待10秒
-                print("[MainWindow] 警告: 线程等待超时")
-                print("[MainWindow] 线程仍在运行,将在后台继续执行")
-                # 不使用terminate(),让线程自然结束
-                # 如果线程持有资源,强制终止会导致资源泄漏或死锁
-
-                # 标记线程为孤立状态,不再管理它
-                self.thread.setParent(None)
-                self.thread = None
-                return
-
-            self.thread.deleteLater()  # 标记为稍后删除
-            self.thread = None
+    def _finished(self):
+        worker, self.thread = self.thread, None
+        worker.deleteLater()
+        self._update_actions()
+        self.progress_bar.hide()
+        self.cancel_btn.hide()
+        self.statusbar.clearMessage()
+        for panel in (self.color_panel, self.agi_panel, self.library_panel):
+            panel.setEnabled(True)
+        self.color_panel.setEnabled(self.current_image is not None)
+        if self._closing:
+            return
+        if worker.cancelled:
+            self.library_panel.refresh()
+            self.statusbar.showMessage("任务已取消，已处理的图片仍保留在图库中", 5000)
+            return
+        if worker.kind == "调色" and self.color_panel._debounce_timer.isActive():
+            self.color_panel._debounce_timer.stop()
+            self._pending_grade = self.color_panel.get_params()
+        if self._pending_grade is not None:
+            params, self._pending_grade = self._pending_grade, None
+            self.apply_color_grading(params)
+        elif worker.error:
+            if worker.kind == "分割物体":
+                self._on_segment_error(worker.error)
+            else:
+                QMessageBox.warning(self, f"{worker.kind}失败", worker.error)
+        else:
+            worker.callback(worker.result)
 
     def apply_color_grading(self, params):
-        """应用调色参数"""
         if self.original_image is None:
             return
+        if self.thread and self.thread.kind == "调色":
+            self._pending_grade = params
+            return
+        self._grade(lambda: params, "调色")
 
-        # 保存当前状态到历史记录（在应用新调色前）
-        self._save_history()
-
-        # 懒加载调色引擎
-        self._ensure_model('color_engine')
-
-        # 保存待应用的参数，用于完成后更新
-        self._pending_params = params
-
-        self._wait_for_thread()
-        self.progress_bar.show()
-        self.progress_bar.setRange(0, 0)  # 不确定进度
+    def _grade(self, resolve, kind):
+        original = self.original_image
 
         def process():
-            return self.color_engine.apply_grading(self.original_image, params)
+            params = resolve()
+            return self._model("color_engine").apply_grading(original, params), params
 
-        self.thread = ProcessingThread(process)
-        self.thread.finished.connect(self._on_grading_finished)
-        self.thread.error.connect(self._on_processing_error)
-        self.thread.start()
+        def done(result):
+            self._remember(self._history_stack)
+            self._redo_stack.clear()
+            self._display(*result)
+            self.statusbar.showMessage("调色完成", 2000)
 
-    def _on_grading_finished(self, result):
-        """调色完成回调"""
-        self.progress_bar.hide()
-        self.current_image = result
-        self.update_image_display()
+        self._start(process, done, kind)
 
-        # 更新当前参数（用于撤销时恢复）
-        if hasattr(self, '_pending_params'):
-            self._current_params = self._pending_params
-            self._pending_params = None
-
-    def _on_processing_error(self, error_msg):
-        """处理错误回调"""
-        self.progress_bar.hide()
-        QMessageBox.warning(self, "处理错误", error_msg)
-
-    def process_text_command(self, text: str):
-        """处理文本命令（异步）"""
+    def process_text_command(self, text):
         if self.original_image is None:
             QMessageBox.warning(self, "提示", "请先加载图像")
             return
 
-        # 懒加载NLP解析器和调色引擎
-        self._ensure_model('nlp_parser')
-        self._ensure_model('color_engine')
+        def parse():
+            parser = self._model("nlp_parser")
+            if "复刻" in text or "参考" in text:
+                query = text.replace("复刻", "").replace("参考", "").strip()
+                results = (
+                    self.image_db.search_by_text(query, top_k=1)
+                    if self.image_db and query
+                    else []
+                )
+                if not results:
+                    raise ValueError("图库中没有找到参考图片，请直接选择参考图")
+                return self._reference_params(results[0]["path"])
+            return parser.parse(text)
 
-        # 状态反馈
-        self.statusbar.showMessage(f"正在分析调色指令: {text[:30]}...")
-        print(f"[调色指令] 处理: {text}")
+        self._grade(parse, "分析调色指令")
 
-        # 显示进度指示器
-        self.progress_bar.show()
-        self.progress_bar.setRange(0, 0)  # 不确定进度
+    def _reference_params(self, path):
+        image = imread_safe(path)
+        if image is None:
+            raise ValueError("无法读取参考图片")
+        return self._model("color_engine").extract_color_params(image)
 
-        # 禁用应用按钮，防止重复提交
-        if hasattr(self, 'color_panel'):
-            self.color_panel.apply_btn.setEnabled(False)
-            self.color_panel.apply_btn.setText("分析中...")
-
-        # 检查是否需要查找参考图像
-        reference_params = None
-        if "复刻" in text or "参考" in text:
-            # 尝试从文本中提取搜索关键词
-            if self.image_db:
-                results = self.image_db.search_by_text(text, top_k=1)
-                if results:
-                    ref_path = results[0]["path"]
-                    ref_image = imread_safe(ref_path)
-                    if ref_image is not None:
-                        reference_params = self.color_engine.extract_color_params(ref_image)
-                        print(f"[调色指令] 使用参考图片: {ref_path}")
-
-        # 定义成功回调
-        def on_parse_success(params):
-            """解析成功回调"""
-            # 打印解析结果
-            print(f"[调色指令] 解析结果: 曝光={params.exposure:.2f}, 对比度={params.contrast:.2f}, "
-                  f"色温={params.temperature:.0f}, 饱和度={params.saturation:.2f}")
-
-            # 隐藏进度条
-            self.progress_bar.hide()
-
-            # 恢复按钮状态
-            if hasattr(self, 'color_panel'):
-                self.color_panel.apply_btn.setEnabled(True)
-                self.color_panel.apply_btn.setText("应用")
-
-            # 更新面板显示
-            self.color_panel.set_params(params)
-
-            # 应用调色
-            self.apply_color_grading(params)
-
-            self.statusbar.showMessage("调色指令已应用", 3000)
-
-        # 定义错误回调
-        def on_parse_error(error_msg: str):
-            """解析失败回调"""
-            self.progress_bar.hide()
-
-            # 恢复按钮状态
-            if hasattr(self, 'color_panel'):
-                self.color_panel.apply_btn.setEnabled(True)
-                self.color_panel.apply_btn.setText("应用")
-
-            self.statusbar.showMessage(f"分析失败: {error_msg}", 5000)
-            QMessageBox.warning(self, "分析失败", f"无法分析调色指令:\n{error_msg}")
-
-        # 异步解析
-        self.nlp_parser.parse_async(
-            text,
-            on_success=on_parse_success,
-            on_error=on_parse_error,
-            reference_params=reference_params
-        )
-
-    def import_images(self, file_paths: list, group: str = "默认"):
-        """导入图像到库"""
-        if not file_paths:
-            return
-
-        self._ensure_model('image_db')
-        self._wait_for_thread()
-        
-        self.progress_bar.show()
-        self.progress_bar.setRange(0, len(file_paths))
-        self.statusbar.showMessage(f"准备导入 {len(file_paths)} 张图片到分组 '{group}'...")
-
-        def process_import():
-            success_count = 0
-            for i, path in enumerate(file_paths):
-                try:
-                    self.image_db.add_image(path, group=group)
-                    success_count += 1
-                except (OSError, ValueError, RuntimeError) as e:
-                    # 捕获文件和数据库相关错误
-                    print(f"导入失败 {path}: {e}")
-                
-                if self.thread:
-                    self.thread.progress.emit(i + 1)
-            return success_count
-
-        self.thread = ProcessingThread(process_import)
-        self.thread.progress.connect(self.progress_bar.setValue)
-        self.thread.finished.connect(lambda n: self._on_import_finished(n))
-        self.thread.start()
-
-    def open_library_manager(self):
-        """打开图像库管理器"""
-        self._ensure_model('image_db')
-        dialog = LibraryManagerDialog(self.image_db, self)
-        # 连接导入信号
-        dialog.import_requested.connect(self.import_images)
-        dialog.exec_()
-        # 关闭后刷新面板
-        self.library_panel.refresh()
-
-    def _on_import_finished(self, count: int):
-        """导入完成回调"""
-        self.progress_bar.hide()
-        self.library_panel.refresh()
-        self.statusbar.showMessage(f"成功导入 {count} 张图片", 3000)
-        # 如果管理器打开着，它也许需要刷新，但这是一个模态对话框，通常关闭后刷新即可
-        # 或者可以发送信号通知
-        QMessageBox.information(self, "导入完成", f"已成功导入 {count} 张图片到图像库")
-
-    def find_similar_images(self):
-        """查找相似风格图像（混合搜索）"""
-        if self.current_image is None:
-            QMessageBox.warning(self, "提示", "请先加载图像")
-            return
-            
-        # 1. 风格分析
-        self._ensure_model('style_analyzer')
-        self.statusbar.showMessage("正在分析图像风格...")
-        
-        try:
-            summary = self.style_analyzer.analyze(self.current_image)
-            
-            # 显示风格总结
-            summary_text = summary.to_string()
-            print(f"[风格分析]\n{summary_text}")
-            self.statusbar.showMessage(f"风格分析: {summary.style_tags[:2]}", 3000)
-            
-            # 2. 本地搜索
-            self._ensure_model('image_db') 
-            local_results = self.image_db.search_similar(self.current_image, top_k=10)
-            
-            # 3. 网络搜索
-            web_message = "网络搜索: 未连接"
-            web_results = []
-            
-            if self._check_internet_connection():
-                self.statusbar.showMessage("正在进行网络搜索...")
-                web_results = self._search_web_for_style(summary)
-                web_message = f"网络搜索: 找到 {len(web_results)} 个结果"
-            else:
-                web_message = "网络搜索: No Internet"
-                
-            # 合并结果展示
-            self.library_panel.show_search_results(local_results)
-            # 切换到图像库Tab (假设是index 2)
-            # 查找 TabWidget
-            tab_widget = self.library_panel.parent().parent() # QTabWidget -> QStackWidget -> Panel
-            if isinstance(tab_widget, QTabWidget):
-                # 遍历找到 library_panel
-                idx = tab_widget.indexOf(self.library_panel)
-                if idx >= 0:
-                    tab_widget.setCurrentIndex(idx)
-            
-            # 弹窗显示完整报告
-            msg = f"""<b>风格分析报告:</b><br/>
-            风格标签: {', '.join(summary.style_tags)}<br/>
-            内容标签: {', '.join(summary.content_tags)}<br/>
-            画面结构: {summary.structure['orientation']} ({summary.structure['composition_guess']})<br/>
-            <hr/>
-            <b>查找结果:</b><br/>
-            本地库: 找到 {len(local_results)} 张<br/>
-            {web_message}
-            """
-            
-            if web_results:
-                msg += "<br/><br/><b>网络资源推荐 (点击链接搜索):</b><br/>"
-                search_query = f"{' '.join(summary.style_tags)} {' '.join(summary.content_tags)} photography"
-                import urllib.parse
-                url = f"https://unsplash.com/s/photos/{urllib.parse.quote(search_query)}"
-                msg += f'<a href="{url}">在 Unsplash 上搜索 "{search_query}"</a>'
-            
-            mbox = QMessageBox(self)
-            mbox.setWindowTitle("相似风格查找")
-            mbox.setTextFormat(Qt.RichText)
-            mbox.setText(msg)
-            mbox.exec_()
-            
-        except (RuntimeError, ValueError, ImportError, AttributeError) as e:
-            # 捕获模型和分析相关错误
-            QMessageBox.critical(self, "错误", f"风格分析失败: {str(e)}")
-            import traceback
-            traceback.print_exc()
-
-    def _check_internet_connection(self) -> bool:
-        """检查网络连接"""
-        import socket
-        try:
-            # 尝试连接常用的DNS服务器
-            socket.create_connection(("8.8.8.8", 53), timeout=2)
-            return True
-        except OSError:
-            return False
-
-    def _search_web_for_style(self, summary) -> list:
-        """
-        模拟网络搜索
-        实际上我们会生成搜索关键词，并返回一些模拟或通过简单API获取的结果
-        """
-        # 构建搜索词
-        keywords = summary.style_tags[:2] + summary.content_tags[:2]
-        query = " ".join(keywords)
-        print(f"[网络搜索] Keywords: {query}")
-        
-        # 这里模拟返回一些结果，或者如果未来集成了爬虫可以在这里实现
-        # 为了演示，我们返回一个非空列表表示"可以搜索"
-        return [{"title": f"Web Result for {query}", "url": "..."}]
-
-
-    def load_reference_image(self, image_path: str):
-        """加载参考图像并在左侧显示预览"""
-        # 读取图片并在左侧 ImageViewer 中显示
-        ref_image = imread_safe(image_path)
-        if ref_image is not None:
-            # 在左侧预览显示图片
-            self.current_image = ref_image.copy()
-            self.original_image = ref_image.copy()
-            self.current_file_path = image_path
-            self.update_image_display()
-
-            # 更新状态栏
-            h, w = ref_image.shape[:2]
-            self.image_info_label.setText(f"{Path(image_path).name} | {w}x{h}")
-
-            # 设置到 AGI 面板
-            self.agi_panel.set_image(ref_image)
-            if self.agi_camera is not None:
-                self.agi_camera.set_image(ref_image)
-
-            # 重置调色面板
-            self.color_panel.reset_params()
-
-            self.statusbar.showMessage(f"已加载图片: {Path(image_path).name}", 3000)
-        else:
-            self.statusbar.showMessage(f"无法加载图片: {image_path}", 3000)
-    
     def upload_and_apply_reference(self):
-        """上传参考图片并提取色调应用到当前图片"""
         if self.original_image is None:
             QMessageBox.warning(self, "提示", "请先加载要调整的图片")
             return
-
-        # 使用统一的图像选择对话框
+        if not self._idle():
+            return
         paths = pick_images(self.image_db, multi_select=False, parent=self)
+        if paths:
+            self._grade(lambda: self._reference_params(paths[0]), "提取参考色调")
 
-        if not paths or len(paths) == 0:
+    def import_images(self, file_paths, group="默认"):
+        if not file_paths or not self._library_ready():
             return
+        paths = list(dict.fromkeys(file_paths))
 
-        file_path = paths[0]
-
-        # 读取参考图片
-        ref_image = imread_safe(file_path)
-        if ref_image is None:
-            QMessageBox.warning(self, "错误", "无法读取选择的图片")
-            self.color_panel.set_reference_status("读取参考图片失败", False)
-            return
-        
-        # 更新状态
-        from pathlib import Path as PathLib
-        self.color_panel.set_reference_status(f"正在分析: {PathLib(file_path).name}...", True)
-        self.statusbar.showMessage("正在提取参考图片色调...")
-        
-        # 提取色调参数
-        try:
-            params = self.color_engine.extract_color_params(ref_image)
-            
-            # 更新面板
-            self.color_panel.set_params(params)
-            
-            # 应用到当前图片
-            self.apply_color_grading(params)
-            
-            # 更新状态
-            self.color_panel.set_reference_status(
-                f"已应用参考图片色调: {PathLib(file_path).name}", True
-            )
-            self.statusbar.showMessage("参考图片色调已应用", 3000)
-            
-        except (ValueError, RuntimeError, OSError) as e:
-            # 捕获图像处理和模型相关错误
-            self.color_panel.set_reference_status(f"提取色调失败: {str(e)}", False)
-            QMessageBox.warning(self, "错误", f"提取色调失败: {e}")
-
-    def index_folder(self, folder_path: str):
-        """索引文件夹中的图像"""
-        folder = Path(folder_path)
-        image_files = []
-        for fmt in SUPPORTED_FORMATS:
-            image_files.extend(folder.glob(f"*{fmt}"))
-            image_files.extend(folder.glob(f"*{fmt.upper()}"))
-
-        if not image_files:
-            QMessageBox.information(self, "提示", "文件夹中没有支持的图像文件")
-            return
-
-        self._wait_for_thread()
-        self.progress_bar.show()
-        self.progress_bar.setRange(0, len(image_files))
-
-        def index_images():
-            for i, img_path in enumerate(image_files):
+        def run():
+            worker = QThread.currentThread()
+            failed = []
+            for i, path in enumerate(paths, 1):
+                if worker.isInterruptionRequested():
+                    break
                 try:
-                    self.image_db.add_image(str(img_path))
-                except Exception:
-                    pass
-                self.thread.progress.emit(i + 1)
-            return len(image_files)
+                    self.image_db.add_image(path, group=group)
+                except Exception as exc:
+                    failed.append(f"{Path(path).name} — {exc}")
+                worker.progress.emit(i)
+            return failed
 
-        self.thread = ProcessingThread(index_images)
-        self.thread.progress.connect(self.progress_bar.setValue)
-        self.thread.finished.connect(lambda n: self._on_index_finished(n))
-        self.thread.start()
+        def done(failed):
+            self.library_panel.refresh()
+            msg = f"成功 {len(paths) - len(failed)} 张，失败 {len(failed)} 张"
+            if failed:
+                QMessageBox.warning(self, "导入结果", "\n".join([msg] + failed[:5]))
+            self.statusbar.showMessage(msg, 5000)
 
-    def _on_index_finished(self, count: int):
-        """索引完成回调"""
-        self.progress_bar.hide()
-        self.library_panel.refresh()
-        self.statusbar.showMessage(f"已索引 {count} 张图像", 3000)
+        self._start(run, done, "导入图片", len(paths))
 
-    def generate_3d(self, params: dict):
-        """生成3D模型"""
-        if self.current_image is None:
-            QMessageBox.warning(self, "提示", "请先加载图像")
+    def index_folder(self, folder_path):
+        try:
+            paths = sorted(
+                str(p)
+                for p in Path(folder_path).iterdir()
+                if p.suffix.lower() in SUPPORTED_FORMATS and p.is_file()
+            )
+        except OSError as exc:
+            QMessageBox.warning(self, "无法打开文件夹", str(exc))
             return
+        if paths:
+            self.import_images(paths)
+        else:
+            QMessageBox.information(self, "提示", "文件夹中没有支持的图像文件")
 
-        # 懒加载AGI相机
-        self._ensure_model('agi_camera')
-        # 设置当前图像
-        self.agi_camera.set_image(self.current_image)
+    def open_library_manager(self):
+        if self._idle() and self._library_ready():
+            dialog = LibraryManagerDialog(self.image_db, self)
+            dialog.import_requested.connect(self.import_images)
+            dialog.exec()
+            dialog.deleteLater()
+            self.library_panel.refresh()
 
-        self._wait_for_thread()
-        self.progress_bar.show()
-        self.progress_bar.setRange(0, 0)
-
-        def generate():
-            return self.agi_camera.capture_to_3d(
-                self.current_image,
-                depth_scale=params.get('depth_scale', 0.5),
-                mesh_resolution=params.get('resolution', 256)
+    def search_library(self, text):
+        if self._library_ready():
+            self._start(
+                lambda: self.image_db.search_by_text(text, top_k=20),
+                self.library_panel.show_search_results,
+                "搜索图库",
             )
 
-        self.thread = ProcessingThread(generate)
-        self.thread.finished.connect(self._on_3d_generated)
-        self.thread.error.connect(self._on_processing_error)
-        self.thread.start()
+    def rebuild_library(self):
+        def run():
+            worker = QThread.currentThread()
+
+            def progress(current, total):
+                if worker.isInterruptionRequested():
+                    raise InterruptedError()
+                worker.progress.emit(current)
+
+            return self.image_db.rebuild_all_indexes(progress)
+
+        def done(count):
+            self.library_panel.refresh()
+            self.statusbar.showMessage(f"已重建 {count} 张图片的索引", 5000)
+
+        self._start(run, done, "重建索引", self.image_db.get_image_count())
+
+    def find_similar_images(self):
+        image = self.current_image
+        if image is None or not self._library_ready():
+            return
+
+        def run():
+            return self._model("style_analyzer").analyze(
+                image
+            ), self.image_db.search_similar(image, top_k=10)
+
+        def done(result):
+            from urllib.parse import quote
+            from html import escape
+
+            summary, matches = result
+            self.library_panel.show_search_results(matches)
+            self.tabs.setCurrentWidget(self.library_panel)
+            tags = (
+                " ".join(summary.style_tags + summary.content_tags)
+                or summary.structure["orientation"]
+            )
+            url = "https://unsplash.com/s/photos/" + quote(tags, safe="")
+            QMessageBox.information(
+                self,
+                "相似风格",
+                f"{escape(tags)}<br>本地匹配 {len(matches)} 张<br>"
+                f'<a href="{url}">在 Unsplash 搜索这些标签</a>',
+            )
+
+        self._start(run, done, "查找相似图片")
+
+    def generate_3d(self, params):
+        image = self.current_image
+        if image is None:
+            QMessageBox.information(self, "提示", "请先打开图片")
+            return
+        self._start(
+            lambda: self._model("agi_camera").capture_to_3d(
+                image, params.get("depth_scale", 0.5), params.get("resolution", 256)
+            ),
+            self._on_3d_generated,
+            "生成 3D 模型",
+        )
 
     def _on_3d_generated(self, mesh):
         """3D生成完成回调"""
@@ -1067,38 +872,46 @@ class MainWindow(QMainWindow):
         self.agi_panel.set_mesh(mesh)
         self.statusbar.showMessage("3D模型生成完成", 3000)
 
-    def generate_animation(self, params: dict):
-        """生成动画"""
-        if self.current_image is None:
-            QMessageBox.warning(self, "提示", "请先加载图像")
+    def generate_animation(self, params):
+        image = self.current_image
+        if image is None:
+            QMessageBox.information(self, "提示", "请先打开图片")
             return
-
-        # 懒加载AGI相机
-        self._ensure_model('agi_camera')
-        self.agi_camera.set_image(self.current_image)
-
-        self._wait_for_thread()
-        self.progress_bar.show()
-        self.progress_bar.setRange(0, 0)
-
-        def generate():
-            return self.agi_camera.generate_demo_animation(
-                self.current_image,
-                num_frames=params.get('frames', 60),
-                rotation_axis=params.get('axis', 'y'),
-                depth_scale=params.get('depth_scale', 0.5)
-            )
-
-        self.thread = ProcessingThread(generate)
-        self.thread.finished.connect(self._on_animation_generated)
-        self.thread.error.connect(self._on_processing_error)
-        self.thread.start()
+        self._start(
+            lambda: self._model("agi_camera").generate_demo_animation(
+                image,
+                num_frames=params["frames"],
+                rotation_axis=params["axis"],
+                depth_scale=params["depth_scale"],
+            ),
+            self._on_animation_generated,
+            "生成动画",
+        )
 
     def _on_animation_generated(self, frames):
         """动画生成完成回调"""
         self.progress_bar.hide()
+        if not frames:
+            QMessageBox.warning(self, "动画生成失败", "请重新选择物体并重试")
+            return
         self.agi_panel.set_animation(frames)
         self.statusbar.showMessage("动画生成完成", 3000)
+
+    def export_animation(self, frames, path, fps):
+        def run():
+            from ..ai import Animation3DRenderer
+
+            renderer = Animation3DRenderer()
+            if path.lower().endswith(".gif"):
+                renderer.export_gif(frames, path, fps)
+            else:
+                renderer.export_video(frames, path, fps)
+
+        self._start(
+            run,
+            lambda _: self.statusbar.showMessage(f"已导出 {path}", 3000),
+            "导出动画",
+        )
 
     def export_3d_model(self):
         """导出3D模型"""
@@ -1107,87 +920,51 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "提示", "请先生成3D模型")
             return
 
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "导出3D模型", "",
-            "OBJ (*.obj);;GLTF (*.gltf);;GLB (*.glb);;STL (*.stl)"
+        file_path, selected = QFileDialog.getSaveFileName(
+            self,
+            "导出3D模型",
+            "",
+            "OBJ (*.obj);;GLTF (*.gltf);;GLB (*.glb);;STL (*.stl)",
         )
 
         if file_path:
             ext = Path(file_path).suffix.lower()[1:]
-            self.agi_camera.export_3d_model(mesh, file_path, ext)
-            self.statusbar.showMessage(f"3D模型已导出: {file_path}", 3000)
+            if not ext:
+                ext = selected.split("*")[1].strip(".)")
+                file_path += "." + ext
+                if (
+                    Path(file_path).exists()
+                    and QMessageBox.question(
+                        self, "覆盖文件", f"{file_path} 已存在，是否覆盖？"
+                    )
+                    != QMessageBox.Yes
+                ):
+                    return
+            self._start(
+                lambda: self._model("agi_camera").export_3d_model(mesh, file_path, ext),
+                lambda _: self.statusbar.showMessage(f"已导出 {file_path}", 3000),
+                "导出模型",
+            )
 
-    def _on_object_selected(self, x: int, y: int):
-        """处理物体点选（异步执行避免UI卡顿）"""
-        print(f"[MainWindow] 收到点选信号: ({x}, {y})")
-        if self.current_image is None:
-            print("[MainWindow] 当前没有图像")
-            return
+    def _segment(self, method, *args):
+        image = self.current_image
 
-        # 懒加载AGI相机
-        self._ensure_model('agi_camera')
-        self.agi_camera.set_image(self.current_image)
+        def run():
+            camera = self._model("agi_camera")
+            camera.set_image(image)
+            return getattr(camera, method)(*args)
 
-        self.statusbar.showMessage(f"正在分割物体... 点击位置: ({x}, {y})")
-        QApplication.processEvents()  # 更新UI
+        if image is not None:
+            self._start(run, self._on_segment_finished, "分割物体")
 
-        # 异步执行分割
-        def do_segment():
-            return self.agi_camera.select_object_at_point(x, y)
+    def _on_object_selected(self, x, y):
+        self._segment("select_object_at_point", x, y)
 
-        self._wait_for_thread()
-        self.thread = ProcessingThread(do_segment)
-        self.thread.finished.connect(self._on_segment_finished)
-        self.thread.error.connect(lambda e: self._on_segment_error(e))
-        self.thread.start()
+    def _on_object_box_selected(self, *coords):
+        self._segment("select_object_with_box", *coords)
 
-    def _on_object_box_selected(self, x1: int, y1: int, x2: int, y2: int):
-        """处理物体框选（异步执行避免UI卡顿）"""
-        print(f"[MainWindow] 收到框选信号: ({x1}, {y1}) - ({x2}, {y2})")
-        if self.current_image is None:
-            print("[MainWindow] 当前没有图像")
-            return
-
-        # 懒加载AGI相机
-        self._ensure_model('agi_camera')
-        self.agi_camera.set_image(self.current_image)
-
-        self.statusbar.showMessage(f"正在分割物体... 框选区域: ({x1}, {y1}) - ({x2}, {y2})")
-        QApplication.processEvents()  # 更新UI
-
-        # 异步执行分割
-        def do_segment():
-            return self.agi_camera.select_object_with_box(x1, y1, x2, y2)
-
-        self._wait_for_thread()
-        self.thread = ProcessingThread(do_segment)
-        self.thread.finished.connect(self._on_segment_finished)
-        self.thread.error.connect(lambda e: self._on_segment_error(e))
-        self.thread.start()
-
-    def _on_object_path_selected(self, path_points: list):
-        """处理物体划线选择（异步执行避免UI卡顿）"""
-        print(f"[MainWindow] 收到划线路径信号: {len(path_points)} 个点")
-        if self.current_image is None:
-            print("[MainWindow] 当前没有图像")
-            return
-
-        # 懒加载AGI相机
-        self._ensure_model('agi_camera')
-        self.agi_camera.set_image(self.current_image)
-
-        self.statusbar.showMessage(f"正在分割物体... 划线路径: {len(path_points)} 个点")
-        QApplication.processEvents()  # 更新UI
-
-        # 异步执行分割
-        def do_segment():
-            return self.agi_camera.select_object_with_path(path_points)
-
-        self._wait_for_thread()
-        self.thread = ProcessingThread(do_segment)
-        self.thread.finished.connect(self._on_segment_finished)
-        self.thread.error.connect(lambda e: self._on_segment_error(e))
-        self.thread.start()
+    def _on_object_path_selected(self, points):
+        self._segment("select_object_with_path", points)
 
     def _on_segment_finished(self, mask):
         """分割完成回调"""
@@ -1195,7 +972,7 @@ class MainWindow(QMainWindow):
 
         if mask is not None:
             # 更新预览
-            overlay = self.agi_camera.get_mask_overlay()
+            overlay = self.model_manager.get_model("agi_camera").get_mask_overlay()
             if overlay is not None:
                 self.agi_panel.update_selection_preview(overlay)
             self.agi_panel.set_selection_result(True, "物体已选中")
@@ -1210,65 +987,35 @@ class MainWindow(QMainWindow):
         self.agi_panel.set_selection_result(False, f"分割失败: {error_msg}")
         self.statusbar.showMessage("物体分割失败", 3000)
 
-    def _on_generate_object_3d(self, params: dict):
-        """从选中物体生成3D"""
-        # 懒加载AGI相机（如果还未加载）
-        self._ensure_model('agi_camera')
-        
-        if not self.agi_camera.has_selection():
-            QMessageBox.warning(self, "提示", "请先选择物体")
+    def _on_generate_object_3d(self, params):
+        self._start(
+            lambda: self._model("agi_camera").generate_object_3d_animation(
+                num_frames=params["frames"],
+                rotation_axis=params["axis"],
+                depth_scale=params["depth_scale"],
+            ),
+            self._on_animation_generated,
+            "生成物体动画",
+        )
+
+    def _on_generate_multiview_3d(self, params):
+        paths = list(dict.fromkeys(params.get("image_paths", [])))
+        if len(paths) < 2:
+            QMessageBox.warning(self, "提示", "请至少选择两张不同图片")
             return
 
-        self.progress_bar.show()
-        self.statusbar.showMessage("正在生成选中物体的3D动画...")
-
-        def generate():
-            return self.agi_camera.generate_object_3d_animation(
-                num_frames=params.get('frames', 60),
-                rotation_axis=params.get('axis', 'y'),
-                depth_scale=params.get('depth_scale', 0.5)
-            )
-
-        self.thread = ProcessingThread(generate)
-        self.thread.finished.connect(self._on_animation_generated)
-        self.thread.error.connect(self._on_processing_error)
-        self.thread.start()
-
-    def _on_generate_multiview_3d(self, params: dict):
-        """从多视角图片生成3D模型"""
-        image_paths = params.get('image_paths', [])
-        if len(image_paths) < 2:
-            QMessageBox.warning(self, "提示", "请至少选择2张不同角度的图片")
-            return
-
-        self._wait_for_thread()
-        self.progress_bar.show()
-        self.progress_bar.setRange(0, 0)
-        self.statusbar.showMessage(f"正在从{len(image_paths)}张图片进行多视角3D重建...")
-
-        def generate():
-            mesh, frames = self.agi_camera.generate_multiview_3d(
-                image_paths,
-                depth_scale=params.get('depth_scale', 0.7),
-                mesh_resolution=params.get('resolution', 256)
-            )
-            return {'mesh': mesh, 'frames': frames}
-
-        self.thread = ProcessingThread(generate)
-        self.thread.finished.connect(self._on_multiview_3d_generated)
-        self.thread.error.connect(self._on_processing_error)
-        self.thread.start()
-
-    def _on_multiview_3d_generated(self, result):
-        """多视角3D生成完成回调"""
-        self.progress_bar.hide()
-        mesh = result.get('mesh')
-        frames = result.get('frames')
-        if mesh:
+        def done(result):
+            mesh, frames = result
             self.agi_panel.set_mesh(mesh)
-        if frames:
             self.agi_panel.set_animation(frames)
-        self.statusbar.showMessage("多视角3D重建完成", 3000)
+
+        self._start(
+            lambda: self._model("agi_camera").generate_multiview_3d(
+                paths, params.get("depth_scale", 0.7), params.get("resolution", 256)
+            ),
+            done,
+            "多视角重建",
+        )
 
     def show_about(self):
         """显示关于对话框"""
@@ -1283,41 +1030,20 @@ class MainWindow(QMainWindow):
                 <li>图像特征检索 - 相似风格匹配</li>
                 <li>AGI相机 - 3D演示动画生成</li>
             </ul>
-            <p>基于端侧低bit量化技术,支持快速推理</p>
-            """
+            <p>有本地模型时可使用语义检索和 AI 深度估计。</p>
+            """,
         )
 
     def closeEvent(self, event):
-        """
-        关闭事件 - 确保线程正确停止
-
-        安全地关闭应用程序,不使用危险的terminate()
-        """
-        print("[MainWindow] 正在关闭窗口...")
-
-        # 停止图像处理线程
-        if self.thread is not None and self.thread.isRunning():
-            print("[MainWindow] 请求停止处理线程...")
-            self.thread.request_stop()
-            if not self.thread.wait(5000):  # 等待最多5秒
-                print("[MainWindow] 警告: 处理线程等待超时")
-                print("[MainWindow] 将在后台等待线程完成")
-                # 不使用terminate(),让线程自然结束
-                # 应用程序关闭时线程会自动结束
-            else:
-                print("[MainWindow] 处理线程已停止")
-
-        # 取消正在进行的LLM分析
-        if self.nlp_parser is not None and hasattr(self.nlp_parser, 'llm_analyzer'):
-            if self.nlp_parser.llm_analyzer is not None:
-                try:
-                    print("[MainWindow] 取消LLM分析...")
-                    self.nlp_parser.llm_analyzer.cancel_current()
-                except (RuntimeError, AttributeError) as e:
-                    # 捕获线程清理相关错误
-                    print(f"清理LLM线程时出错: {e}")
-
-        print("[MainWindow] 窗口关闭完成")
+        self._closing = True
+        if self.thread is not None or self.model_manager.has_workers():
+            event.ignore()
+            self.setEnabled(False)
+            if self.thread:
+                self.thread.requestInterruption()
+            self.statusbar.showMessage("正在等待后台任务安全结束…")
+            QTimer.singleShot(100, self.close)
+            return
         event.accept()
 
 
@@ -1325,12 +1051,6 @@ def main():
     """主函数"""
     app = QApplication(sys.argv)
     app.setApplicationName("AI全模态影像处理")
-
-    # 设置应用程序默认字体，避免QFont警告
-    default_font = QFont()
-    default_font.setFamily("Microsoft YaHei")  # 使用微软雅黑
-    default_font.setPointSize(10)  # 设置有效的字体大小
-    app.setFont(default_font)
 
     window = MainWindow()
     window.showMaximized()

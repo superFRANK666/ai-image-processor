@@ -3,23 +3,23 @@ AGI相机面板
 3D生成和动画预览
 支持物体选择
 """
+from __future__ import annotations
 import numpy as np
 from typing import Optional, List
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QSlider, QComboBox, QSpinBox, QDoubleSpinBox,
-    QFrame, QProgressBar, QFileDialog, QCheckBox, QSizePolicy,
-    QScrollArea
+    QGroupBox, QSlider, QComboBox, QSpinBox, QFileDialog, QSizePolicy
 )
-from PySide6.QtCore import Qt, Signal, QTimer, QPoint, QEvent
-from PySide6.QtGui import QPixmap, QImage, QMouseEvent, QPainter, QColor, QPen
+from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import QPixmap, QImage, QPainter, QColor
 import cv2
 
-import sys
 from pathlib import Path
 # 使用相对导入
-from ..ai import Mesh3D
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from ..ai import Mesh3D
 from .ui_utils import WheelBlocker
 from .image_picker_dialog import pick_images
 
@@ -64,7 +64,7 @@ class ClickableImageLabel(QWidget):
 
     def set_image(self, image: np.ndarray):
         """设置图像"""
-        self._image = image.copy()
+        self._image = image
         self._update_display()
 
     def set_selection_mode(self, mode: str):
@@ -94,8 +94,8 @@ class ClickableImageLabel(QWidget):
         scale = min(max_w / w, max_h / h)
         self._display_scale = scale
 
-        new_w = int(w * scale)
-        new_h = int(h * scale)
+        new_w = max(1, int(w * scale))
+        new_h = max(1, int(h * scale))
 
         self._offset_x = (self.width() - new_w) // 2
         self._offset_y = (self.height() - new_h) // 2
@@ -389,6 +389,7 @@ class AGICameraPanel(QWidget):
     object_path_selected = Signal(list)  # 划线选择物体 (路径点列表)
     generate_object_3d_requested = Signal(dict)  # 从选中物体生成3D
     generate_multiview_3d_requested = Signal(dict)  # 多视角3D重建
+    export_animation_requested = Signal(object, str, int)
     export_3d_model_requested = Signal()  # 导出3D模型
 
     def __init__(self):
@@ -778,13 +779,12 @@ class AGICameraPanel(QWidget):
 
     def set_image(self, image: np.ndarray):
         """设置图像用于物体选择"""
-        print(f"[AGICameraPanel] set_image 调用, 图像尺寸: {image.shape}")
-        self._pending_image = image.copy()  # 保存待设置的图像
-        self.image_view.set_image(image)
-        print(f"[AGICameraPanel] image_view._image is None: {self.image_view._image is None}")
-        print(f"[AGICameraPanel] image_view 尺寸: {self.image_view.width()}x{self.image_view.height()}")
-        print(f"[AGICameraPanel] image_view 可见: {self.image_view.isVisible()}")
+        self._pending_image = image
         self._on_clear_selection()
+        self._on_stop_clicked()
+        self.set_animation([])
+        self.preview.clear()
+        self._mesh = None
 
     def showEvent(self, event):
         """面板显示事件"""
@@ -798,6 +798,8 @@ class AGICameraPanel(QWidget):
 
     def set_mesh(self, mesh: Mesh3D):
         """设置3D网格"""
+        self._on_stop_clicked()
+        self._frames = []
         self._mesh = mesh
         # 显示一个静态预览 (使用简单投影)
         if mesh is not None:
@@ -811,19 +813,11 @@ class AGICameraPanel(QWidget):
         frame[:] = [40, 40, 40]
 
         vertices = mesh.vertices
-        colors = (mesh.colors * 255).astype(np.uint8)
-
-        # 投影
-        scale = min(h, w) * 0.4
-        cx, cy = w // 2, h // 2
-
-        projected = vertices[:, :2] * scale + [cx, cy]
-        projected = projected.astype(int)
-
-        # 绘制点
-        for i, (pt, color) in enumerate(zip(projected, colors)):
-            if 0 <= pt[0] < w and 0 <= pt[1] < h:
-                cv2.circle(frame, tuple(pt), 1, color.tolist(), -1)
+        colors = (mesh.colors[:, ::-1] * 255).astype(np.uint8)
+        projected = (vertices[:, :2] * [120, -120] + [150, 150]).astype(int)
+        x, y = projected.T
+        valid = (x >= 0) & (x < w) & (y >= 0) & (y < h)
+        frame[y[valid], x[valid]] = colors[valid]
 
         self.preview.set_frames([frame])
 
@@ -847,40 +841,25 @@ class AGICameraPanel(QWidget):
         self.export_3d_model_requested.emit()
 
     def _export_gif(self):
-        """导出GIF"""
-        if not self._frames:
-            return
-
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "导出GIF", "", "GIF (*.gif)"
-        )
-
-        if file_path:
-            try:
-                import imageio
-                rgb_frames = [cv2.cvtColor(f, cv2.COLOR_BGR2RGB) for f in self._frames]
-                imageio.mimsave(file_path, rgb_frames, fps=self.fps_spin.value(), loop=0)
-            except ImportError:
-                pass
+        self._choose_export("GIF (*.gif)")
 
     def _export_video(self):
-        """导出视频"""
+        self._choose_export("MP4 (*.mp4);;AVI (*.avi)")
+
+    def _choose_export(self, filters):
+        from PySide6.QtWidgets import QMessageBox
         if not self._frames:
+            QMessageBox.information(self, "导出动画", "请先生成动画")
             return
-
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "导出视频", "", "MP4 (*.mp4);;AVI (*.avi)"
-        )
-
-        if file_path:
-            h, w = self._frames[0].shape[:2]
-            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-            out = cv2.VideoWriter(file_path, fourcc, self.fps_spin.value(), (w, h))
-
-            for frame in self._frames:
-                out.write(frame)
-
-            out.release()
+        path, selected = QFileDialog.getSaveFileName(self, "导出动画", "", filters)
+        if path:
+            if not Path(path).suffix:
+                path += selected.split("*")[1].rstrip(")")
+                if Path(path).exists() and QMessageBox.question(
+                    self, "覆盖文件", f"{path} 已存在，是否覆盖？"
+                ) != QMessageBox.Yes:
+                    return
+            self.export_animation_requested.emit(self._frames, path, self.fps_spin.value())
 
     def _on_add_views(self):
         """添加多视角图片"""

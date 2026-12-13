@@ -3,7 +3,6 @@
 统一管理AI模型的生命周期
 """
 from PySide6.QtCore import QObject, Signal, QThread
-import threading
 from typing import Dict, Optional, Callable, Any
 import logging
 
@@ -103,7 +102,7 @@ class ModelManager(QObject):
             return
 
         # 如果正在加载,不重复加载
-        if self.is_loading(model_name):
+        if model_name in self._workers:
             logger.debug(f"模型 {model_name} 正在加载中,跳过")
             return
 
@@ -190,6 +189,9 @@ class ModelManager(QObject):
             worker = self._workers[model_name]
             worker.deleteLater()
             del self._workers[model_name]
+
+    def has_workers(self):
+        return bool(self._workers)
 
     def get_loaded_models(self) -> list:
         """获取所有已加载的模型名称"""

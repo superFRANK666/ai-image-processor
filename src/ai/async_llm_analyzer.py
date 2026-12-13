@@ -67,35 +67,18 @@ class AsyncLLMColorAnalyzer:
         Returns:
             分析线程对象
         """
-        # 如果有正在运行的线程，取消它
+        # 同一个模型只运行一次推理。调用方可以在任务结束后重新提交。
         with self._lock:
             if self._current_thread and self._current_thread.isRunning():
-                print("[AsyncLLMColorAnalyzer] 取消旧分析线程...")
-                self._current_thread.request_stop()
-                if not self._current_thread.wait(3000):
-                    print("[AsyncLLMColorAnalyzer] 警告: 线程等待超时，强制终止")
-                    self._current_thread.terminate()
-                    self._current_thread.wait()
-                self._current_thread.deleteLater()
-                self._current_thread = None
-
-        # 创建新线程
-        thread = AsyncLLMAnalysisThread(self.llm_analyzer, description)
-
-        # 连接信号
-        if on_success:
-            thread.analysis_finished.connect(on_success)
-        if on_error:
-            thread.analysis_failed.connect(on_error)
-
-        # 保存当前线程引用
-        with self._lock:
+                raise RuntimeError("分析仍在进行，请稍后重试")
+            thread = AsyncLLMAnalysisThread(self.llm_analyzer, description)
+            if on_success:
+                thread.analysis_finished.connect(on_success)
+            if on_error:
+                thread.analysis_failed.connect(on_error)
             self._current_thread = thread
-
-        # 启动线程
-        thread.start()
-
-        return thread
+            thread.start()
+            return thread
 
     def analyze_sync(self, description: str) -> Dict[str, Any]:
         """
@@ -113,14 +96,7 @@ class AsyncLLMColorAnalyzer:
         """取消当前正在进行的分析"""
         with self._lock:
             if self._current_thread and self._current_thread.isRunning():
-                print("[AsyncLLMColorAnalyzer] 取消当前分析...")
                 self._current_thread.request_stop()
-                if not self._current_thread.wait(3000):
-                    print("[AsyncLLMColorAnalyzer] 警告: 取消等待超时，强制终止")
-                    self._current_thread.terminate()
-                    self._current_thread.wait()
-                self._current_thread.deleteLater()
-                self._current_thread = None
 
     def is_busy(self) -> bool:
         """检查是否有分析正在进行"""

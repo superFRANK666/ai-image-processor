@@ -3,7 +3,7 @@
 基于端侧低bit量化技术实现高效图像调色
 """
 import numpy as np
-from typing import Optional, Tuple, Dict, Any
+from typing import Optional
 import cv2
 from pathlib import Path
 
@@ -250,10 +250,10 @@ class ColorGradingEngine:
 
         # 估计大气光
         dark_channel = np.min(img_uint8, axis=2)
-        atmospheric_light = np.percentile(dark_channel, 99)
+        atmospheric_light = np.float32(np.percentile(dark_channel, 99))
 
         # 去雾
-        factor = strength / 100.0
+        factor = min(0.95, strength / 100.0)
         result = img_uint8.astype(np.float32)
         result = (result - atmospheric_light * factor) / (1 - factor) + atmospheric_light * factor
 
@@ -300,25 +300,19 @@ class ColorGradingEngine:
             return img
 
         h, w = img.shape[:2]
-        Y, X = np.ogrid[:h, :w]
-        center_y, center_x = h / 2, w / 2
-
-        # 计算到中心的距离
-        dist = np.sqrt((X - center_x) ** 2 + (Y - center_y) ** 2)
-        max_dist = np.sqrt(center_x ** 2 + center_y ** 2)
-
-        # 创建暗角遮罩
-        vignette = 1 - (dist / max_dist) ** 2 * (strength / 100.0)
-        vignette = np.clip(vignette, 0, 1)
-
-        return img * vignette[:, :, np.newaxis]
+        y = np.arange(h, dtype=np.float32) - (h - 1) / 2
+        x = np.arange(w, dtype=np.float32) - (w - 1) / 2
+        distance_sq = y[:, None] ** 2 + x ** 2
+        distance_sq *= (strength / 100.0) / max(float(distance_sq.max()), 1.0)
+        return img * (1 - distance_sq[:, :, None])
 
     def _apply_grain(self, img: np.ndarray, amount: float) -> np.ndarray:
         """颗粒效果"""
         if amount <= 0:
             return img
 
-        noise = np.random.normal(0, amount / 100.0 * 0.1, img.shape)
+        noise = np.random.default_rng().standard_normal(img.shape, dtype=np.float32)
+        noise *= amount / 1000
         result = img + noise
         return np.clip(result, 0, 1)
 
@@ -359,23 +353,12 @@ class ColorGradingEngine:
         """
         params = ColorGradingParams()
 
-        img = image.astype(np.float32) / 255.0
-
-        # 分析曝光
-        mean_brightness = np.mean(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)) / 255.0
-        params.exposure = (mean_brightness - 0.5) * 2
-
-        # 分析色温 (通过蓝黄比)
-        b, g, r = cv2.split(image.astype(np.float32))
-        blue_yellow_ratio = np.mean(b) / (np.mean(r) + 1e-6)
-        params.temperature = (1 - blue_yellow_ratio) * 50
-
-        # 分析饱和度
-        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-        params.saturation = np.mean(hsv[:, :, 1]) / 127.5
-
-        # 分析对比度
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        params.contrast = np.std(gray) / 64.0
+        params.exposure = float(gray.mean()) / 127.5 - 1
+        blue, _, red, _ = cv2.mean(image)
+        params.temperature = 100 * (red - blue) / max(red + blue, 1)
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        params.saturation = float(hsv[:, :, 1].mean()) / 127.5
+        params.contrast = float(np.clip(gray.std() / 64, 0.5, 2))
 
         return params

@@ -2,20 +2,18 @@
 图像库面板
 显示已索引的图像和搜索结果
 """
-import numpy as np
 from typing import List, Dict, Any, Optional, TYPE_CHECKING
 from pathlib import Path
-import cv2
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
-from ..utils.image_io import imread as imread_safe
 
+from .thumbnails import load_thumbnail
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QScrollArea, QFrame, QGridLayout, QLineEdit, QMenu, QComboBox, QInputDialog
+    QScrollArea, QGridLayout, QLineEdit, QMenu, QComboBox, QInputDialog
 )
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap, QImage, QCursor
+from PySide6.QtGui import QPixmap, QCursor
 
 from .image_picker_dialog import pick_images
 
@@ -75,24 +73,15 @@ class ImageThumbnailWidget(QWidget):
         layout.addWidget(self.name_label)
         
     def _load_thumbnail(self, size: int):
-        try:
-            image = imread_safe(self.image_path)
-            if image is not None:
-                # 保持比例缩放并裁剪/填充到正方形
-                h, w = image.shape[:2]
-                scale = size / max(h, w)
-                new_w, new_h = int(w * scale), int(h * scale)
-                image = cv2.resize(image, (new_w, new_h))
-                
-                rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                img_data = np.ascontiguousarray(rgb).copy()
-                q_image = QImage(img_data.data, new_w, new_h, new_w * 3, QImage.Format_RGB888)
-                self.img_label.setPixmap(QPixmap.fromImage(q_image.copy()))
-            else:
-                self.img_label.setText("Err")
-        except Exception:
-            self.img_label.setText("Err")
-            
+        self.img_label.setText("…")
+        load_thumbnail(self.image_path, self.image_path, size, self._show_thumbnail)
+
+    def _show_thumbnail(self, path, image):
+        if image.isNull():
+            self.img_label.setText("无法读取")
+        else:
+            self.img_label.setPixmap(QPixmap.fromImage(image))
+
     def set_selected(self, selected: bool):
         if selected:
             self.img_label.setStyleSheet("QLabel { background: #404040; border: 2px solid #0078d4; border-radius: 4px; }")
@@ -146,6 +135,8 @@ class ImageThumbnailWidget(QWidget):
 class ImageLibraryPanel(QWidget):
     """图像库面板"""
 
+    search_requested = Signal(str)
+    rebuild_requested = Signal()
     image_selected = Signal(str)  # 选中的图像路径
     import_requested = Signal(list, str)  # 请求导入图像列表(files, group)
 
@@ -380,14 +371,7 @@ class ImageLibraryPanel(QWidget):
             self.status_label.setText("图像库未初始化")
             return
 
-        results = self.image_db.search_by_text(query, top_k=20)
-
-        if not results:
-            self.status_label.setText(f"未找到匹配 \"{query}\" 的图片")
-            self._clear_thumbnails()
-            return
-
-        self.show_search_results(results)
+        self.search_requested.emit(query)
 
     def _on_thumbnail_clicked(self, image_path: str):
         """缩略图点击"""
@@ -555,8 +539,7 @@ class ImageLibraryPanel(QWidget):
 
     def _on_rebuild_index(self):
         """重建所有图片的语义索引"""
-        from PySide6.QtWidgets import QMessageBox, QProgressDialog
-        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QMessageBox
 
         if not self.image_db:
             QMessageBox.warning(self, "错误", "图像库未初始化")
@@ -573,46 +556,7 @@ class ImageLibraryPanel(QWidget):
         if result != QMessageBox.Yes:
             return
 
-        # 禁用按钮
-        self.rebuild_btn.setEnabled(False)
-        self.rebuild_btn.setText("重建中...")
-
-        try:
-            # 创建进度对话框
-            count = self.image_db.get_image_count()
-            progress = QProgressDialog("正在重建索引...", "取消", 0, count, self)
-            progress.setWindowTitle("重建索引")
-            progress.setWindowModality(Qt.WindowModal)
-            progress.setMinimumDuration(0)
-
-            def update_progress(current, total):
-                progress.setValue(current)
-                progress.setLabelText(f"正在处理: {current}/{total}")
-                from PySide6.QtWidgets import QApplication
-                QApplication.processEvents()
-                if progress.wasCanceled():
-                    raise InterruptedError("用户取消")
-
-            # 执行重建
-            rebuilt = self.image_db.rebuild_all_indexes(progress_callback=update_progress)
-
-            progress.close()
-
-            QMessageBox.information(
-                self, "完成",
-                f"索引重建完成！\n成功处理 {rebuilt} 张图片。\n\n"
-                "现在可以使用中文语义搜索了，例如搜索\"杯子\"、\"风景\"等。"
-            )
-
-            self.refresh()
-
-        except InterruptedError:
-            self.status_label.setText("索引重建已取消")
-        except Exception as e:
-            QMessageBox.critical(self, "错误", f"重建索引失败: {e}")
-        finally:
-            self.rebuild_btn.setEnabled(True)
-            self.rebuild_btn.setText("重建索引")
+        self.rebuild_requested.emit()
 
     def _on_import_btn_clicked(self):
         """导入按钮点击"""

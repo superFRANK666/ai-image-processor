@@ -62,7 +62,7 @@ class GeometryUtils:
             旋转后的点坐标数组 (N, 3)
         """
         R = GeometryUtils.get_rotation_matrix(angle, axis)
-        return points @ R.T
+        return np.einsum("ij,...j->...i", R, points)
     
     @staticmethod
     def orthographic_projection(points: np.ndarray, 

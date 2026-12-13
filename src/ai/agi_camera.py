@@ -3,7 +3,7 @@ AGI相机 - 3D演示动画生成模块
 基于AI的单图转3D功能,支持360°旋转查看
 """
 import numpy as np
-from typing import Optional, Tuple, List, Dict, Any
+from typing import Optional, Tuple, List
 from pathlib import Path
 from dataclasses import dataclass
 import cv2
@@ -27,6 +27,7 @@ try:
 except ImportError:
     trimesh = None
 
+torch = None
 try:
     import torch
     from transformers import AutoImageProcessor, AutoModelForDepthEstimation
@@ -158,8 +159,8 @@ class ObjectSegmenter:
 
         if max_dim > self.max_size:
             self._image_scale = self.max_size / max_dim
-            new_h = int(h * self._image_scale)
-            new_w = int(w * self._image_scale)
+            new_h = max(1, int(h * self._image_scale))
+            new_w = max(1, int(w * self._image_scale))
             resized_image = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
             print(f"[性能优化] 图像从 {w}x{h} 缩放到 {new_w}x{new_h} (加速 {max_dim/self.max_size:.1f}x)")
         else:
@@ -518,7 +519,7 @@ class DepthEstimator:
         self.session = None  # ONNX session
         self.depth_model = None  # Transformers model
         self.image_processor = None
-        self.device = "cuda" if use_gpu and torch.cuda.is_available() else "cpu" if HAS_TRANSFORMERS else None
+        self.device = "cuda" if HAS_TRANSFORMERS and use_gpu and torch.cuda.is_available() else "cpu"
         self.input_size = (518, 518)  # Depth Anything default
 
         self._load_model()
@@ -554,7 +555,7 @@ class DepthEstimator:
                 print(f"ONNX模型加载失败: {e}")
 
         print("提示: 未加载深度AI模型，将使用传统方法估计深度")
-        print("  如需更好效果，请运行: python download_depth_model.py")
+        print("  如需更好效果，请运行: python scripts/download_all_models.py")
 
     def estimate_depth(self, image: np.ndarray) -> np.ndarray:
         """
@@ -639,7 +640,8 @@ class DepthEstimator:
         # 1. 基于边缘的深度估计 (边缘通常是物体前沿)
         edges = cv2.Canny(gray.astype(np.uint8), 50, 150)
         # 距离边缘越近，深度越浅（越靠前）
-        edge_distance = cv2.distanceTransform(255 - edges, cv2.DIST_L2, 5)
+        edge_distance = (cv2.distanceTransform(255 - edges, cv2.DIST_L2, 5)
+                         if edges.any() else np.zeros_like(gray))
         edge_distance = cv2.GaussianBlur(edge_distance, (21, 21), 0)
         edge_depth = edge_distance / (edge_distance.max() + 1e-6)
 
@@ -725,7 +727,7 @@ class Image3DGenerator:
         # 调整尺寸
         h, w = image.shape[:2]
         scale = mesh_resolution / max(h, w)
-        new_h, new_w = int(h * scale), int(w * scale)
+        new_h, new_w = max(2, int(h * scale)), max(2, int(w * scale))
 
         image_resized = cv2.resize(image, (new_w, new_h))
         depth_resized = cv2.resize(depth, (new_w, new_h))
@@ -813,15 +815,13 @@ class Image3DGenerator:
         """计算顶点法线"""
         normals = np.zeros_like(vertices)
 
-        for face in faces:
-            v0, v1, v2 = vertices[face[0]], vertices[face[1]], vertices[face[2]]
-            edge1 = v1 - v0
-            edge2 = v2 - v0
-            normal = np.cross(edge1, edge2)
-
-            normals[face[0]] += normal
-            normals[face[1]] += normal
-            normals[face[2]] += normal
+        # 分块累积共享顶点的面法线，限制大网格临时数组的大小。
+        for start in range(0, len(faces), 65536):
+            batch = faces[start:start + 65536]
+            a, b, c = vertices[batch].transpose(1, 0, 2)
+            face_normals = np.cross(b - a, c - a)
+            for indices in batch.T:
+                np.add.at(normals, indices, face_normals)
 
         # 归一化
         norms = np.linalg.norm(normals, axis=1, keepdims=True)
@@ -900,7 +900,9 @@ class Animation3DRenderer:
         Returns:
             帧图像列表
         """
-        if self.use_open3d:
+        import threading
+        # Open3D 的可视化窗口必须在主线程创建，后台渲染走 CPU 路径。
+        if self.use_open3d and threading.current_thread() is threading.main_thread():
             return self._render_with_open3d(mesh, num_frames, rotation_axis)
         else:
             return self._render_simple(mesh, num_frames, rotation_axis)
@@ -945,7 +947,7 @@ class Animation3DRenderer:
             # 捕获帧
             frame = vis.capture_screen_float_buffer(do_render=True)
             frame = (np.asarray(frame) * 255).astype(np.uint8)
-            frames.append(frame)
+            frames.append(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
 
         vis.destroy_window()
         return frames
@@ -982,30 +984,17 @@ class Animation3DRenderer:
             vertices, self.width, self.height, scale=0.4
         )
 
-        # 使用GeometryUtils按深度排序面
-        sorted_indices = GeometryUtils.sort_faces_by_depth(vertices, faces)
-
-        for idx in sorted_indices:
-            face = faces[idx]
-            pts = projected[face].astype(np.int32)
-
-            # 检查是否在画面内（基本边界检查）
-            if np.any(pts[:, 0] < 0) or np.any(pts[:, 0] >= self.width):
-                continue
-            if np.any(pts[:, 1] < 0) or np.any(pts[:, 1] >= self.height):
-                continue
-
-            # 获取面颜色 (顶点颜色平均)
-            face_color = np.mean(colors[face], axis=0) * 255
-
-            # 使用GeometryUtils计算光照
-            face_z = np.mean(vertices[face, 2])
-            z_min, z_max = vertices[:, 2].min(), vertices[:, 2].max()
-            light_factor = GeometryUtils.depth_based_lighting(face_z, z_min, z_max)
-            face_color = face_color * light_factor
-
-            # 绘制三角形
-            cv2.fillPoly(frame, [pts], face_color.astype(int).tolist())
+        # 每帧只计算一次深度范围，批量投影和着色，OpenCV 负责裁剪。
+        depths = z_values[faces].mean(axis=1)
+        order = np.argsort(depths)
+        lighting = GeometryUtils.depth_based_lighting(depths, z_values.min(), z_values.max())
+        face_colors = colors[faces].mean(axis=1)[:, ::-1] * 255
+        if np.ndim(lighting):
+            face_colors *= lighting[:, None]
+        triangles = projected.astype(np.int32)[faces]
+        bgr = face_colors.astype(np.uint8)
+        for index in order:
+            cv2.fillConvexPoly(frame, triangles[index], bgr[index].tolist())
 
         return frame
 
@@ -1019,13 +1008,15 @@ class Animation3DRenderer:
             output_path: 输出路径
             fps: 帧率
         """
-        try:
-            import imageio
-            # 转换为RGB
-            rgb_frames = [cv2.cvtColor(f, cv2.COLOR_BGR2RGB) if len(f.shape) == 3 else f for f in frames]
-            imageio.mimsave(output_path, rgb_frames, fps=fps, loop=0)
-        except ImportError:
-            print("需要安装imageio来导出GIF")
+        from PIL import Image
+        if not frames or fps <= 0:
+            raise ValueError("无效的动画或帧率")
+        def convert(frame):
+            return Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+
+        images = map(convert, frames)
+        next(images).save(output_path, format="GIF", save_all=True, append_images=images,
+                          duration=round(1000 / fps), loop=0)
 
     def export_video(self, frames: List[np.ndarray], output_path: str, fps: int = 30):
         """
@@ -1036,19 +1027,23 @@ class Animation3DRenderer:
             output_path: 输出路径
             fps: 帧率
         """
-        if not frames:
-            return
-
+        if not frames or fps <= 0:
+            raise ValueError("无效的动画或帧率")
+        suffix = Path(output_path).suffix.lower()
+        if suffix not in (".mp4", ".avi"):
+            raise ValueError("请选择 MP4 或 AVI")
         h, w = frames[0].shape[:2]
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        fourcc = cv2.VideoWriter_fourcc(*("MJPG" if suffix == ".avi" else "mp4v"))
         out = cv2.VideoWriter(output_path, fourcc, fps, (w, h))
-
-        for frame in frames:
-            if len(frame.shape) == 2:
-                frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
-            out.write(frame)
-
-        out.release()
+        try:
+            if not out.isOpened():
+                raise OSError("视频编码器不可用或路径无法写入")
+            for frame in frames:
+                if frame.shape[:2] != (h, w):
+                    raise ValueError("视频帧尺寸不一致")
+                out.write(frame if frame.ndim == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR))
+        finally:
+            out.release()
 
 
 class AGICamera:
@@ -1292,6 +1287,8 @@ class AGICamera:
             output_path: 输出路径
             format: 导出格式 ('obj', 'gltf', 'glb', 'stl')
         """
+        if format not in ("obj", "gltf", "glb", "stl"):
+            raise ValueError("不支持的模型格式")
         if trimesh is not None:
             tri_mesh = trimesh.Trimesh(
                 vertices=mesh.vertices,
@@ -1306,9 +1303,11 @@ class AGICamera:
             o3d_mesh.triangles = o3d.utility.Vector3iVector(mesh.faces)
             o3d_mesh.vertex_normals = o3d.utility.Vector3dVector(mesh.normals)
             o3d_mesh.vertex_colors = o3d.utility.Vector3dVector(mesh.colors)
-            o3d.io.write_triangle_mesh(output_path, o3d_mesh)
+            if not o3d.io.write_triangle_mesh(output_path, o3d_mesh):
+                raise OSError("模型写入失败")
         else:
-            # 简单OBJ导出
+            if format != "obj":
+                raise ValueError("仅支持 OBJ，请安装 trimesh 以导出其他格式")
             self._export_obj_simple(mesh, output_path)
 
     def _export_obj_simple(self, mesh: Mesh3D, output_path: str):
@@ -1386,7 +1385,7 @@ class AGICamera:
         # 使用融合后的深度重新生成顶点
         h, w = fused_depth.shape[:2]
         scale = mesh_resolution / max(h, w)
-        new_h, new_w = int(h * scale), int(w * scale)
+        new_h, new_w = max(2, int(h * scale)), max(2, int(w * scale))
 
         fused_depth_resized = cv2.resize(fused_depth, (new_w, new_h))
         fused_color_resized = cv2.resize(fused_color, (new_w, new_h))
@@ -1396,6 +1395,7 @@ class AGICamera:
             fused_color_resized, fused_depth_resized, depth_scale
         )
 
+        mesh.normals = self.generator._compute_normals(vertices, mesh.faces)
         mesh.vertices = vertices
         mesh.colors = colors
 

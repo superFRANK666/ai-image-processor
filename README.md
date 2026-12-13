@@ -10,7 +10,13 @@ AI Image Processor is a desktop application for local AI-powered image workflows
 
 The project is designed for local/offline usage after model download, with a PySide6 GUI and modular AI backends.
 
+[桌面编辑器使用说明、审查结果与验证范围](docs/EDITOR_REVIEW.md)
+
 ## Key Features
+
+- Drag-and-drop opening, fit-to-window preview and a draggable comparison divider
+- Bounded undo and redo history, plus validated JSON grading settings shared through the clipboard
+- Cancellable batch import and index rebuild, with background thumbnail decoding
 
 - Natural language color grading with rule-based parsing and optional local LLM analysis
 - Local image library management with semantic + visual feature search
@@ -83,7 +89,16 @@ Optional GPU ONNX runtime:
 python scripts/download_all_models.py
 ```
 
-Model weights are intentionally not tracked in Git.
+Model weights are intentionally not tracked in Git. The retrieval backend loads cached or local CLIP encoders only. After upgrading from a text-only CLIP installation, rerun the download script and rebuild the library index once. Without ChromaDB the library is temporary.
+
+### Lightweight development and tests
+
+For rule-based grading, temporary indexing, CPU mesh generation and the offline test suite, use a separate environment and run the following commands.
+
+```bash
+python -m pip install PySide6-Essentials numpy opencv-python-headless Pillow pytest
+python -m pytest -q
+```
 
 ## Run
 

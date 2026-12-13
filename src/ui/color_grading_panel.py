@@ -2,21 +2,24 @@
 调色面板
 支持自然语言输入和参数手动调整
 """
-from typing import Optional
+
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QSlider, QGroupBox, QScrollArea, QFrame,
-    QComboBox, QSpinBox, QDoubleSpinBox, QGridLayout
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSlider,
+    QGroupBox,
+    QScrollArea,
+    QComboBox,
 )
 from PySide6.QtCore import Qt, Signal
 
-import sys
-from pathlib import Path
 # 使用相对导入
 from ..ai import ColorGradingParams
-from PySide6.QtCore import QObject, QEvent
 from .ui_utils import WheelBlocker
-
 
 
 class ParamSlider(QWidget):
@@ -24,14 +27,21 @@ class ParamSlider(QWidget):
 
     value_changed = Signal(float)
 
-    def __init__(self, name: str, min_val: float, max_val: float,
-                 default: float = 0, decimals: int = 2, suffix: str = ""):
+    def __init__(
+        self,
+        name: str,
+        min_val: float,
+        max_val: float,
+        default: float = 0,
+        decimals: int = 2,
+        suffix: str = "",
+    ):
         super().__init__()
 
         self.min_val = min_val
         self.max_val = max_val
         self.decimals = decimals
-        self.scale = 10 ** decimals
+        self.scale = 10**decimals
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 2, 0, 2)
@@ -48,11 +58,11 @@ class ParamSlider(QWidget):
         self.slider.setRange(int(min_val * self.scale), int(max_val * self.scale))
         self.slider.setValue(int(default * self.scale))
         self.slider.valueChanged.connect(self._on_slider_changed)
-        
+
         # 禁用滚轮
         self._wheel_blocker = WheelBlocker(self)
         self.slider.installEventFilter(self._wheel_blocker)
-        
+
         layout.addWidget(self.slider)
 
         # 数值显示
@@ -77,9 +87,9 @@ class ParamSlider(QWidget):
     def set_value(self, value: float):
         """设置值"""
         self.slider.blockSignals(True)
-        self.slider.setValue(int(value * self.scale))
+        self.slider.setValue(round(value * self.scale))
         self.slider.blockSignals(False)
-        self.value_label.setText(f"{value:.{self.decimals}f}{self.suffix}")
+        self.value_label.setText(f"{self.get_value():.{self.decimals}f}{self.suffix}")
 
     def reset(self):
         """重置到默认值"""
@@ -89,20 +99,22 @@ class ParamSlider(QWidget):
 class ColorGradingPanel(QWidget):
     """调色面板"""
 
+    reset_requested = Signal()
     params_changed = Signal(object)  # ColorGradingParams
     text_input_submitted = Signal(str)
     find_similar_requested = Signal()
-    upload_reference_requested = Signal()  # 请求上传参考图片
+    upload_reference_requested = Signal()  # 请求选择参考图片
 
     def __init__(self):
         super().__init__()
-        
+
         # 初始化滚轮屏蔽器 (必须在 setup_ui 之前)
         self._wheel_blocker = WheelBlocker(self)
-        
+
         # 防抖定时器 - 优化滑块调节性能
         from PySide6.QtCore import QTimer
-        self._debounce_timer = QTimer()
+
+        self._debounce_timer = QTimer(self)
         self._debounce_timer.setSingleShot(True)
         self._debounce_timer.setInterval(150)  # 150ms 防抖延迟
         self._debounce_timer.timeout.connect(self._emit_params_changed)
@@ -122,11 +134,12 @@ class ColorGradingPanel(QWidget):
         # 输入框
         input_layout = QHBoxLayout()
         self.text_input = QLineEdit()
-        self.text_input.setPlaceholderText("例如: 复刻去年海边旅行照片的蓝调色调")
+        self.text_input.setPlaceholderText("例如：暖调，提高对比度")
         input_layout.addWidget(self.text_input)
 
         self.apply_btn = QPushButton("应用")
         self.apply_btn.setMinimumWidth(60)
+        self.apply_btn.setProperty("primary", True)
         input_layout.addWidget(self.apply_btn)
         nlp_layout.addLayout(input_layout)
 
@@ -135,31 +148,44 @@ class ColorGradingPanel(QWidget):
         preset_layout.addWidget(QLabel("快捷预设:"))
 
         self.preset_combo = QComboBox()
-        self.preset_combo.addItems([
-            "选择预设...", "蓝调", "暖调", "复古", "电影感",
-            "日系", "黑金", "清新", "梦幻", "赛博朋克"
-        ])
+        self.preset_combo.addItems(
+            [
+                "选择预设...",
+                "蓝调",
+                "暖调",
+                "复古",
+                "电影感",
+                "日系",
+                "黑金",
+                "清新",
+                "梦幻",
+                "赛博朋克",
+            ]
+        )
         self.preset_combo.installEventFilter(self._wheel_blocker)
         preset_layout.addWidget(self.preset_combo)
         nlp_layout.addLayout(preset_layout)
 
         # 风格参考功能区
         style_ref_layout = QHBoxLayout()
-        
+
         # 查找相似按钮
         self.find_similar_btn = QPushButton("查找相似风格")
         self.find_similar_btn.setToolTip("在图像库中查找与当前图片风格相似的图片")
         style_ref_layout.addWidget(self.find_similar_btn)
-        
-        # 上传参考图片按钮
-        self.upload_reference_btn = QPushButton("上传参考图片")
-        self.upload_reference_btn.setToolTip("上传一张参考图片，提取其色调并应用到当前图片")
+
+        # 选择参考图片按钮
+        self.upload_reference_btn = QPushButton("选择参考图片")
+        self.upload_reference_btn.setToolTip(
+            "从本地选择一张图片，提取其色调并应用到当前图片"
+        )
         style_ref_layout.addWidget(self.upload_reference_btn)
-        
+
         nlp_layout.addLayout(style_ref_layout)
-        
+
         # 参考图片状态标签
         self.reference_status_label = QLabel("")
+        self.reference_status_label.hide()
         self.reference_status_label.setStyleSheet("color: #888; font-size: 11px;")
         self.reference_status_label.setWordWrap(True)
         nlp_layout.addWidget(self.reference_status_label)
@@ -253,6 +279,9 @@ class ColorGradingPanel(QWidget):
 
         self.copy_params_btn = QPushButton("复制参数")
         btn_layout.addWidget(self.copy_params_btn)
+        paste = QPushButton("粘贴参数")
+        paste.clicked.connect(self._paste_params)
+        btn_layout.addWidget(paste)
 
         layout.addLayout(btn_layout)
 
@@ -267,8 +296,8 @@ class ColorGradingPanel(QWidget):
 
         # 查找相似
         self.find_similar_btn.clicked.connect(self.find_similar_requested.emit)
-        
-        # 上传参考图片
+
+        # 选择参考图片
         self.upload_reference_btn.clicked.connect(self.upload_reference_requested.emit)
 
         # 滑块变化
@@ -290,7 +319,7 @@ class ColorGradingPanel(QWidget):
         self.fade_slider.value_changed.connect(self._on_param_changed)
 
         # 重置按钮
-        self.reset_btn.clicked.connect(self.reset_params)
+        self.reset_btn.clicked.connect(self.reset_requested.emit)
 
         # 复制参数
         self.copy_params_btn.clicked.connect(self._copy_params)
@@ -306,34 +335,18 @@ class ColorGradingPanel(QWidget):
         if preset and preset != "选择预设...":
             # 设置输入框文本
             self.text_input.setText(preset)
-            
-            # 临时改变按钮文字显示正在处理
-            original_text = self.apply_btn.text()
-            self.apply_btn.setText("处理中...")
-            self.apply_btn.setEnabled(False)
-            
-            # 发送信号
+
             self.text_input_submitted.emit(preset)
-            
-            # 恢复按钮状态
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(500, lambda: self._restore_apply_button(original_text))
-            
             # 重置下拉框到默认选项，允许再次选择同一预设
             self.preset_combo.blockSignals(True)
             self.preset_combo.setCurrentIndex(0)
             self.preset_combo.blockSignals(False)
-    
-    def _restore_apply_button(self, text: str):
-        """恢复应用按钮状态"""
-        self.apply_btn.setText(text)
-        self.apply_btn.setEnabled(True)
 
     def _on_param_changed(self, value: float):
         """参数改变 - 使用防抖机制"""
         # 重启防抖定时器，只有在用户停止调节后才触发处理
         self._debounce_timer.start()
-    
+
     def _emit_params_changed(self):
         """实际发送参数变化信号"""
         params = self.get_params()
@@ -341,7 +354,10 @@ class ColorGradingPanel(QWidget):
 
     def get_params(self) -> ColorGradingParams:
         """获取当前参数"""
-        return ColorGradingParams(
+        from dataclasses import replace
+
+        return replace(
+            getattr(self, "_params", ColorGradingParams()),
             exposure=self.exposure_slider.get_value(),
             contrast=self.contrast_slider.get_value(),
             highlights=self.highlights_slider.get_value(),
@@ -362,6 +378,8 @@ class ColorGradingPanel(QWidget):
 
     def set_params(self, params: ColorGradingParams):
         """设置参数"""
+        self._debounce_timer.stop()
+        self._params = params
         # 阻止信号发送以避免循环
         self.blockSignals(True)
 
@@ -387,17 +405,65 @@ class ColorGradingPanel(QWidget):
     def reset_params(self):
         """重置所有参数"""
         self.set_params(ColorGradingParams())
-        self.params_changed.emit(ColorGradingParams())
+
+    def _paste_params(self):
+        import json
+        import math
+        from PySide6.QtWidgets import QApplication
+
+        try:
+            text = QApplication.clipboard().text()
+            if len(text) > 16384:
+                raise ValueError()
+            values = json.loads(text)
+            if (
+                not isinstance(values, dict)
+                or values.keys() != ColorGradingParams().to_dict().keys()
+            ):
+                raise ValueError()
+            for field, val in values.items():
+                if field == "tone_curve":
+                    if val is not None:
+                        raise ValueError()
+                elif field in ("split_tone_shadows", "split_tone_highlights"):
+                    if (
+                        not isinstance(val, list)
+                        or len(val) != 3
+                        or not all(type(v) is int and 0 <= v <= 255 for v in val)
+                    ):
+                        raise ValueError()
+                else:
+                    slider = getattr(
+                        self, field.replace("hue_shift", "hue") + "_slider", None
+                    )
+                    low, high = (
+                        (slider.min_val, slider.max_val) if slider else (-100, 100)
+                    )
+                    if (
+                        type(val) not in (int, float)
+                        or not math.isfinite(val)
+                        or not low <= val <= high
+                    ):
+                        raise ValueError()
+        except (ValueError, OverflowError, RecursionError):
+            self.set_reference_status("请复制本程序生成的有效调色参数", False)
+            return
+        self.params_changed.emit(ColorGradingParams(**values))
 
     def _copy_params(self):
         """复制参数到剪贴板"""
         params = self.get_params()
         from PySide6.QtWidgets import QApplication
+
         clipboard = QApplication.clipboard()
-        clipboard.setText(str(params.to_dict()))
-    
+        import json
+
+        clipboard.setText(json.dumps(params.to_dict(), default=float, allow_nan=False))
+        self.set_reference_status("参数已复制，可粘贴到其他图片")
+
     def set_reference_status(self, message: str, success: bool = True):
         """设置参考图片状态信息"""
+        self.reference_status_label.setVisible(bool(message))
         color = "#4CAF50" if success else "#888"
         self.reference_status_label.setStyleSheet(f"color: {color}; font-size: 11px;")
         self.reference_status_label.setText(message)
