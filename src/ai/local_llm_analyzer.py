@@ -3,6 +3,8 @@
 使用transformers直接加载轻量化模型（如Qwen2.5-1.5B-Instruct）
 """
 import json
+import os
+from ..core.runtime import torch_device
 import torch
 from typing import Dict, Any, Optional
 from pathlib import Path
@@ -80,30 +82,28 @@ class LocalLLMColorAnalyzer:
 
             print(f"正在加载本地模型: {self.model_name}")
 
-            # 判断设备
-            if self.device == "auto":
-                if torch.cuda.is_available():
-                    device = "cuda"
-                    print("✓ 检测到CUDA，使用GPU加速")
-                else:
-                    device = "cpu"
-                    print("✓ 使用CPU模式")
-            else:
-                device = self.device
+            device = torch_device(torch) if self.device == "auto" else self.device
+            if os.environ.get("AIP_DEVICE") == "cpu":
+                device = "cpu"
+            if device not in ("cpu", "cuda", "mps"):
+                raise ValueError(f"不支持的推理设备: {device}")
+            self.device = device
 
-            # 加载分词器
+            # Prefer the installer's local snapshot. Opening the editor must not
+            # start a multi-gigabyte download on a metered connection.
+            path = Path(self.model_name).expanduser()
+            installed = Path(__file__).resolve().parents[2] / "models" / path.name
+            if path.is_dir():
+                self.model_name = str(path)
+            elif not path.is_absolute() and (installed / "config.json").is_file():
+                self.model_name = str(installed)
             self.tokenizer = AutoTokenizer.from_pretrained(
-                self.model_name,
-                trust_remote_code=True
+                self.model_name, local_files_only=True, trust_remote_code=False
             )
-
-            # 构建加载参数
-            load_kwargs = {
-                "trust_remote_code": True,
-            }
+            load_kwargs = {"local_files_only": True, "trust_remote_code": False}
 
             # 量化配置
-            if self.quantization_config.get("enabled", False) and device != "cpu":
+            if self.quantization_config.get("enabled", False) and device == "cuda":
                 try:
                     bits = self.quantization_config.get("bits", 4)
                     compute_dtype = self.quantization_config.get("compute_dtype", "float16")
@@ -128,16 +128,16 @@ class LocalLLMColorAnalyzer:
                     print("  提示: 安装 bitsandbytes 以启用量化: pip install bitsandbytes")
 
             # 内存管理
-            if self.max_memory:
+            if self.max_memory and device == "cuda":
                 load_kwargs["max_memory"] = self.max_memory
                 print(f"✓ 内存限制: {self.max_memory}")
 
-            if self.offload_folder and device != "cpu":
+            if self.offload_folder and device == "cuda":
                 load_kwargs["offload_folder"] = self.offload_folder
                 print(f"✓ CPU卸载目录: {self.offload_folder}")
 
             # 设备映射
-            if device != "cpu":
+            if device == "cuda":
                 load_kwargs["device_map"] = "auto"
 
             # CPU模式下使用更少的内存
@@ -153,8 +153,8 @@ class LocalLLMColorAnalyzer:
                 **load_kwargs
             )
 
-            if device == "cpu":
-                self.model = self.model.to("cpu")
+            if device != "cuda":
+                self.model = self.model.to(device)
 
             self.model.eval()  # 设置为评估模式
 
@@ -166,7 +166,7 @@ class LocalLLMColorAnalyzer:
             print(f"  参数量: {param_count:.2f}B")
 
             # 估算内存占用
-            if self.quantization_config.get("enabled"):
+            if "quantization_config" in load_kwargs:
                 bits = self.quantization_config.get("bits", 4)
                 memory_gb = param_count * bits / 8
                 print(f"  估算显存: ~{memory_gb:.1f}GB ({bits}-bit)")
@@ -223,11 +223,11 @@ class LocalLLMColorAnalyzer:
             inputs = self.tokenizer([text], return_tensors="pt")
 
             # 移动到正确的设备
-            if next(self.model.parameters()).is_cuda:
-                inputs = {k: v.cuda() for k, v in inputs.items()}
+            target = self.model.get_input_embeddings().weight.device
+            inputs = {k: v.to(target) for k, v in inputs.items()}
 
             # 生成
-            with torch.no_grad():
+            with torch.inference_mode():
                 outputs = self.model.generate(
                     **inputs,
                     max_new_tokens=512,

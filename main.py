@@ -92,7 +92,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="AI全模态影像处理软件")
     parser.add_argument("--debug", action="store_true", help="启用调试模式")
     parser.add_argument("--check-deps", action="store_true", help="仅检查依赖并退出")
+    parser.add_argument("--low-memory", action="store_true", help="限制调色缓冲、预览分辨率和历史记录")
+    parser.add_argument("--cpu", action="store_true", help="禁用 GPU 推理")
     args = parser.parse_args()
+    if args.low_memory:
+        os.environ["AIP_LOW_MEMORY"] = "1"
+    if args.cpu:
+        os.environ["AIP_DEVICE"] = "cpu"
+
 
     try:
         from src.core.config import APP_VERSION
@@ -112,6 +119,11 @@ def main() -> None:
 
     if not check_dependencies():
         sys.exit(1)
+
+    if args.low_memory:
+        import cv2
+        cv2.setNumThreads(1)
+        os.environ.setdefault("OMP_NUM_THREADS", "1")
 
     if args.debug:
         os.environ["QT_LOGGING_RULES"] = "*.debug=true"

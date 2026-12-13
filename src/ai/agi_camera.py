@@ -8,6 +8,11 @@ from pathlib import Path
 from dataclasses import dataclass
 import cv2
 import math
+import logging
+from functools import cached_property
+from ..core.runtime import limited_image, low_memory, torch_device
+
+logger = logging.getLogger(__name__)
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 from ..utils.image_io import imread as imread_safe
@@ -80,8 +85,9 @@ class ObjectSegmenter:
             max_size: 最大图像尺寸(像素),超过会自动缩放以提速
         """
         self.use_gpu = use_gpu
-        self.device = "cuda" if use_gpu and torch is not None and torch.cuda.is_available() else "cpu"
+        self.device = torch_device(torch, use_gpu)
         self.predictor = None
+        self.last_backend = "traditional"
         self.current_image = None
         self.max_size = max_size
 
@@ -95,18 +101,6 @@ class ObjectSegmenter:
     def _load_model(self):
         """加载MobileSAM模型"""
         if not HAS_MOBILE_SAM:
-            # 尝试直接加载 checkpoint
-            model_path = Path(__file__).parent.parent.parent / "models" / "mobile-sam" / "mobile_sam.pt"
-            if model_path.exists() and torch is not None:
-                try:
-                    print(f"加载MobileSAM模型: {model_path}")
-                    # 使用简化的SAM加载方式
-                    self._load_sam_checkpoint(model_path)
-                    return
-                except Exception as e:
-                    print(f"加载MobileSAM失败: {e}")
-            print("提示: 未加载物体分割模型")
-            print("  如需选择物体功能，请运行: python scripts/download_all_models.py")
             return
 
         model_path = Path(__file__).parent.parent.parent / "models" / "mobile-sam" / "mobile_sam.pt"
@@ -114,7 +108,13 @@ class ObjectSegmenter:
             try:
                 print(f"加载MobileSAM模型: {model_path}")
                 sam = sam_model_registry["vit_t"](checkpoint=str(model_path))
-                sam.to(device=self.device)
+                try:
+                    sam.to(device=self.device)
+                except RuntimeError:
+                    if self.device == "cpu":
+                        raise
+                    self.device = "cpu"
+                    sam.to(device="cpu")
                 sam.eval()
                 self.predictor = SamPredictor(sam)
                 print(f"MobileSAM加载成功 (设备: {self.device})")
@@ -123,13 +123,6 @@ class ObjectSegmenter:
         else:
             print("提示: 未找到MobileSAM模型")
             print("  如需选择物体功能，请运行: python scripts/download_all_models.py")
-
-    def _load_sam_checkpoint(self, model_path: Path):
-        """直接加载SAM checkpoint（不依赖mobile_sam包）"""
-        # 这是一个简化的加载方式，当mobile_sam包不可用时使用
-        checkpoint = torch.load(str(model_path), map_location=self.device)
-        print(f"SAM checkpoint 加载成功，包含 {len(checkpoint)} 个键")
-        # 注意：完整功能需要mobile_sam包
 
     def set_image(self, image: np.ndarray):
         """
@@ -140,14 +133,14 @@ class ObjectSegmenter:
         """
         # 计算图像哈希，避免重复处理同一图像
         import hashlib
-        image_hash = hashlib.md5(image.tobytes()).hexdigest()
+        image_hash = (image.shape, hashlib.md5(np.ascontiguousarray(image)).digest())
 
         # 如果是同一张图像，跳过预处理
         if image_hash == self._cached_image_hash:
             return
 
         self.current_image = image
-        self._cached_image_hash = image_hash
+        self._cached_image_hash = None
         self._original_size = image.shape[:2]  # (H, W)
 
         if self.predictor is None:
@@ -169,7 +162,16 @@ class ObjectSegmenter:
 
         # 转换为RGB并设置到predictor
         rgb_image = cv2.cvtColor(resized_image, cv2.COLOR_BGR2RGB)
-        self.predictor.set_image(rgb_image)
+        try:
+            self.predictor.set_image(rgb_image)
+        except (RuntimeError, NotImplementedError):
+            if self.device == "cpu":
+                raise
+            logger.warning("MobileSAM 编码失败，改用 CPU 重试", exc_info=True)
+            self.predictor.model.to("cpu")
+            self.device = "cpu"
+            self.predictor.set_image(rgb_image)
+        self._cached_image_hash = image_hash
 
     def segment_at_point(self, x: int, y: int) -> Optional[np.ndarray]:
         """
@@ -182,6 +184,7 @@ class ObjectSegmenter:
         Returns:
             分割掩码 (H, W), 值为0或255, 或None如果失败
         """
+        self.last_backend = "traditional"
         if self.predictor is None:
             return self._segment_traditional(x, y)
 
@@ -218,6 +221,7 @@ class ObjectSegmenter:
                 ) > 0.5  # 二值化
 
             # 转换为0-255
+            self.last_backend = "MobileSAM"
             return (mask * 255).astype(np.uint8)
 
         except Exception as e:
@@ -235,6 +239,7 @@ class ObjectSegmenter:
         Returns:
             分割掩码
         """
+        self.last_backend = "traditional"
         if self.predictor is None:
             # 当SAM模型不可用时，使用传统方法（GrabCut）作为回退
             return self._segment_traditional_box(x1, y1, x2, y2)
@@ -269,6 +274,7 @@ class ObjectSegmenter:
                     interpolation=cv2.INTER_LINEAR
                 ) > 0.5
 
+            self.last_backend = "MobileSAM"
             return (mask * 255).astype(np.uint8)
 
         except Exception as e:
@@ -286,6 +292,7 @@ class ObjectSegmenter:
         Returns:
             分割掩码，或None如果失败
         """
+        self.last_backend = "traditional"
         if self.current_image is None or len(path_points) < 3:
             return None
 
@@ -315,17 +322,14 @@ class ObjectSegmenter:
             cv2.fillPoly(path_mask, [pts], 255)
 
             # 在路径内部采样正样本点
-            positive_coords = np.where(path_mask > 0)
-            if len(positive_coords[0]) == 0:
+            # Sample from a bounded mask instead of materializing two int64
+            # coordinate arrays for every selected pixel in a large photo.
+            small = limited_image(path_mask, 1024)
+            coords = cv2.findNonZero(small)
+            if coords is None:
                 return None
-
-            # 随机采样一些点（最多10个）
-            num_samples = min(10, len(positive_coords[0]))
-            sample_indices = np.random.choice(len(positive_coords[0]), num_samples, replace=False)
-            positive_points = np.column_stack([
-                positive_coords[1][sample_indices],
-                positive_coords[0][sample_indices]
-            ])
+            selected = np.linspace(0, len(coords) - 1, min(10, len(coords)), dtype=int)
+            positive_points = coords[selected, 0] * [w / small.shape[1], h / small.shape[0]]
 
             # 坐标缩放
             scaled_positive = (positive_points * self._image_scale).astype(np.int32)
@@ -354,6 +358,7 @@ class ObjectSegmenter:
             # 与路径掩码取交集（只保留路径内的部分）
             mask = mask & (path_mask > 0)
 
+            self.last_backend = "MobileSAM"
             return (mask * 255).astype(np.uint8)
 
         except Exception as e:
@@ -485,14 +490,11 @@ class ObjectSegmenter:
         Returns:
             (x1, y1, x2, y2) 边界框坐标
         """
-        coords = np.where(mask > 127)
-        if len(coords[0]) == 0:
+        # Slice endpoints are exclusive. Avoid two full int64 coordinate arrays.
+        x, y, width, height = cv2.boundingRect(mask)
+        if not width:
             return (0, 0, mask.shape[1], mask.shape[0])
-
-        y1, y2 = coords[0].min(), coords[0].max()
-        x1, x2 = coords[1].min(), coords[1].max()
-
-        return (x1, y1, x2, y2)
+        return x, y, x + width, y + height
 
     def is_available(self) -> bool:
         """检查分割器是否可用"""
@@ -519,43 +521,50 @@ class DepthEstimator:
         self.session = None  # ONNX session
         self.depth_model = None  # Transformers model
         self.image_processor = None
-        self.device = "cuda" if HAS_TRANSFORMERS and use_gpu and torch.cuda.is_available() else "cpu"
+        self.device = torch_device(torch, use_gpu)
+        self.backend = "traditional"
         self.input_size = (518, 518)  # Depth Anything default
 
         self._load_model()
 
     def _load_model(self):
         """加载深度估计模型"""
-        # 首先尝试加载本地 Depth Anything 模型
-        local_model_path = Path(__file__).parent.parent.parent / "models" / "depth-anything-small"
-
-        if HAS_TRANSFORMERS and local_model_path.exists() and (local_model_path / "model.safetensors").exists():
+        path = Path(self.model_path) if self.model_path else Path(__file__).resolve().parents[2] / "models" / "depth-anything-small"
+        if path.is_file() and ort is not None:
             try:
-                print(f"加载本地深度模型: {local_model_path}")
-                self.image_processor = AutoImageProcessor.from_pretrained(str(local_model_path))
-                self.depth_model = AutoModelForDepthEstimation.from_pretrained(str(local_model_path))
-                self.depth_model.to(self.device)
-                self.depth_model.eval()
-                print(f"深度模型加载成功 (设备: {self.device})")
+                providers = ["CPUExecutionProvider"]
+                if self.use_gpu and self.device == "cuda" and "CUDAExecutionProvider" in ort.get_available_providers():
+                    providers.insert(0, "CUDAExecutionProvider")
+                session = ort.InferenceSession(str(path), providers=providers)
+                shape = session.get_inputs()[0].shape
+                if len(shape) != 4:
+                    raise ValueError("需要 NCHW 格式的深度模型")
+                self.input_size = tuple(n if isinstance(n, int) and n > 0 else 518 for n in shape[3:1:-1])
+                self.session = session
+                self.backend = "onnx"
+                self.device = "cuda" if session.get_providers()[0] == "CUDAExecutionProvider" else "cpu"
                 return
-            except Exception as e:
-                print(f"加载本地深度模型失败: {e}")
+            except Exception:
+                logger.warning("ONNX 深度模型加载失败", exc_info=True)
 
-        # 尝试加载 ONNX 模型
-        if self.model_path and self.model_path.exists() and ort is not None:
+        if HAS_TRANSFORMERS and (path / "model.safetensors").is_file():
             try:
-                providers = ['CUDAExecutionProvider', 'CPUExecutionProvider'] if self.use_gpu else ['CPUExecutionProvider']
-                self.session = ort.InferenceSession(str(self.model_path), providers=providers)
-                input_shape = self.session.get_inputs()[0].shape
-                if len(input_shape) == 4:
-                    self.input_size = (input_shape[2], input_shape[3])
-                print("ONNX深度模型加载成功")
+                processor = AutoImageProcessor.from_pretrained(str(path), local_files_only=True, use_fast=False)
+                model = AutoModelForDepthEstimation.from_pretrained(str(path), local_files_only=True)
+                try:
+                    model.to(self.device)
+                except RuntimeError:
+                    if self.device == "cpu":
+                        raise
+                    self.device = "cpu"
+                    model.to("cpu")
+                self.depth_model = model.eval()
+                self.image_processor = processor
+                self.backend = "depth-anything"
                 return
-            except Exception as e:
-                print(f"ONNX模型加载失败: {e}")
-
-        print("提示: 未加载深度AI模型，将使用传统方法估计深度")
-        print("  如需更好效果，请运行: python scripts/download_all_models.py")
+            except Exception:
+                logger.warning("Depth Anything 加载失败", exc_info=True)
+        self.device = "cpu"
 
     def estimate_depth(self, image: np.ndarray) -> np.ndarray:
         """
@@ -568,65 +577,64 @@ class DepthEstimator:
             深度图 (H, W), 值范围 [0, 1]
         """
         if self.depth_model is not None:
-            return self._depth_anything_inference(image)
-        elif self.session is not None:
+            try:
+                result = self._depth_anything_inference(image)
+                if not np.isfinite(result).all():
+                    raise RuntimeError("深度模型输出非有限值")
+                return result
+            except RuntimeError:
+                if self.device == "cpu":
+                    raise
+                logger.warning("深度推理失败，改用 CPU 重试", exc_info=True)
+                self.depth_model.to("cpu")
+                self.device = "cpu"
+            result = self._depth_anything_inference(image)
+            if not np.isfinite(result).all():
+                raise RuntimeError("CPU 深度模型输出非有限值")
+            return result
+        if self.session is not None:
             return self._onnx_inference(image)
-        else:
-            return self._estimate_depth_traditional(image)
+        return self._estimate_depth_traditional(image)
 
     def _depth_anything_inference(self, image: np.ndarray) -> np.ndarray:
         """使用 Depth Anything 模型推理深度"""
         h, w = image.shape[:2]
 
-        # BGR -> RGB
-        rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        # Bound both axes, including panoramas. The model uses 14-pixel patches.
+        longest = 336 if low_memory() else 518
+        scale = longest / max(h, w)
+        size = {key: max(14, round(n * scale / 14) * 14)
+                for key, n in (("height", h), ("width", w))}
+        rgb = cv2.cvtColor(limited_image(image, longest * 2), cv2.COLOR_BGR2RGB)
+        inputs = self.image_processor(images=rgb, return_tensors="pt", size=size,
+                                      keep_aspect_ratio=False)
+        with torch.inference_mode():
+            prediction = self.depth_model(**{k: v.to(self.device) for k, v in inputs.items()})
+            depth = prediction.predicted_depth[0].float().cpu().numpy()
+        return self._resize_depth(depth, w, h)
 
-        # 预处理
-        inputs = self.image_processor(images=rgb_image, return_tensors="pt")
-        inputs = {k: v.to(self.device) for k, v in inputs.items()}
-
-        # 推理
-        with torch.no_grad():
-            outputs = self.depth_model(**inputs)
-            predicted_depth = outputs.predicted_depth
-
-        # 后处理 - 插值回原始尺寸
-        depth = torch.nn.functional.interpolate(
-            predicted_depth.unsqueeze(1),
-            size=(h, w),
-            mode="bicubic",
-            align_corners=False,
-        ).squeeze().cpu().numpy()
-
-        # 归一化到 [0, 1]
-        depth = (depth - depth.min()) / (depth.max() - depth.min() + 1e-6)
-
-        return depth.astype(np.float32)
+    @staticmethod
+    def _resize_depth(depth, w, h):
+        depth = cv2.resize(depth, (w, h), interpolation=cv2.INTER_CUBIC).astype(np.float32, copy=False)
+        depth -= depth.min()
+        depth /= max(float(depth.max()), 1e-6)
+        return depth
 
     def _onnx_inference(self, image: np.ndarray) -> np.ndarray:
         """使用ONNX模型推理深度"""
         h, w = image.shape[:2]
 
         # 预处理
-        img = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        img = cv2.resize(img, self.input_size)
+        img = cv2.cvtColor(cv2.resize(image, self.input_size), cv2.COLOR_BGR2RGB)
         img = img.astype(np.float32) / 255.0
-        img = (img - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
-        img = img.transpose(2, 0, 1)[np.newaxis, ...]
-
-        # 推理
-        input_name = self.session.get_inputs()[0].name
-        output_name = self.session.get_outputs()[0].name
-        depth = self.session.run([output_name], {input_name: img})[0]
-
-        # 后处理
-        depth = depth.squeeze()
-        depth = cv2.resize(depth, (w, h))
-
-        # 归一化到 [0, 1]
-        depth = (depth - depth.min()) / (depth.max() - depth.min() + 1e-6)
-
-        return depth
+        img -= np.array([0.485, 0.456, 0.406], dtype=np.float32)
+        img /= np.array([0.229, 0.224, 0.225], dtype=np.float32)
+        tensor = np.ascontiguousarray(img.transpose(2, 0, 1)[None])
+        depth = self.session.run([self.session.get_outputs()[0].name],
+                                 {self.session.get_inputs()[0].name: tensor})[0]
+        if depth.ndim < 2 or np.prod(depth.shape[:-2]) != 1 or not np.isfinite(depth).all():
+            raise ValueError("ONNX 深度模型输出无效")
+        return self._resize_depth(depth.reshape(depth.shape[-2:]), w, h)
 
     def _estimate_depth_traditional(self, image: np.ndarray) -> np.ndarray:
         """
@@ -721,7 +729,7 @@ class Image3DGenerator:
         Returns:
             Mesh3D: 生成的3D网格
         """
-        # 估计深度
+        image = limited_image(image, 768 if low_memory() else 1536)
         depth = self.depth_estimator.estimate_depth(image)
 
         # 调整尺寸
@@ -850,11 +858,12 @@ class Image3DGenerator:
         Returns:
             (points, colors): 点坐标和颜色
         """
+        image = limited_image(image, 768 if low_memory() else 1536)
         depth = self.depth_estimator.estimate_depth(image)
         h, w = image.shape[:2]
 
         # 随机采样点
-        indices = np.random.choice(h * w, min(num_points, h * w), replace=False)
+        indices = np.random.default_rng().choice(h * w, min(num_points, h * w), replace=False)
         rows = indices // w
         cols = indices % w
 
@@ -1061,11 +1070,19 @@ class AGICamera:
             depth_model_path: 深度模型路径
             use_gpu: 是否使用GPU
         """
-        self.generator = Image3DGenerator(depth_model_path, use_gpu)
-        self.renderer = Animation3DRenderer()
-        self.segmenter = ObjectSegmenter(use_gpu)
+        self._depth_path = depth_model_path
+        self._use_gpu = use_gpu
+        self.renderer = Animation3DRenderer(480, 360) if low_memory() else Animation3DRenderer()
         self.current_image = None
         self.current_mask = None
+
+    @cached_property
+    def generator(self):
+        return Image3DGenerator(self._depth_path, self._use_gpu)
+
+    @cached_property
+    def segmenter(self):
+        return ObjectSegmenter(self._use_gpu)
 
     def set_image(self, image: np.ndarray):
         """
@@ -1074,9 +1091,9 @@ class AGICamera:
         Args:
             image: 输入图像 (BGR格式)
         """
-        self.current_image = image.copy()
         self.current_mask = None
         self.segmenter.set_image(image)
+        self.current_image = image
 
     def select_object_at_point(self, x: int, y: int) -> Optional[np.ndarray]:
         """
@@ -1171,17 +1188,14 @@ class AGICamera:
 
         overlay = self.current_image.copy()
 
-        # 创建彩色掩码 (蓝色高亮)
-        colored_mask = np.zeros_like(overlay)
-        colored_mask[:, :, 0] = self.current_mask  # 蓝色通道
-        colored_mask[:, :, 1] = self.current_mask // 2  # 一点绿色
-
-        # 混合
-        mask_bool = self.current_mask > 127
-        overlay[mask_bool] = cv2.addWeighted(
-            overlay[mask_bool], 1 - alpha,
-            colored_mask[mask_bool], alpha, 0
-        )
+        # Blend only selected pixels in bounded strips.
+        rows = max(1, 512 * 1024 // overlay.shape[1])
+        for y in range(0, len(overlay), rows):
+            block = overlay[y:y + rows]
+            mask = self.current_mask[y:y + rows]
+            color = np.full_like(block, (255, 127, 0))
+            cv2.addWeighted(block, 1 - alpha, color, alpha, 0, dst=color)
+            cv2.copyTo(color, mask, block)
 
         # 绘制轮廓
         contours, _ = cv2.findContours(self.current_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -1251,16 +1265,10 @@ class AGICamera:
         y2 = min(h, y2 + padding)
 
         # 裁剪物体区域
-        cropped_image = self.current_image[y1:y2, x1:x2].copy()
+        cropped_image = self.current_image[y1:y2, x1:x2]
         cropped_mask = self.current_mask[y1:y2, x1:x2]
-
-        # 将背景设为黑色（或可选择的背景色）
-        background = np.zeros_like(cropped_image)
-        background[:] = [30, 30, 30]  # 深灰背景
-
-        # 使用掩码混合
-        mask_3ch = cv2.cvtColor(cropped_mask, cv2.COLOR_GRAY2BGR) / 255.0
-        object_image = (cropped_image * mask_3ch + background * (1 - mask_3ch)).astype(np.uint8)
+        object_image = np.full_like(cropped_image, 30)
+        cv2.copyTo(cropped_image, cropped_mask, object_image)
 
         # 生成3D动画
         mesh = self.capture_to_3d(object_image, depth_scale)
@@ -1333,7 +1341,7 @@ class AGICamera:
         从多视角图片生成更精确的3D模型
 
         使用多张不同角度的图片来构建更完整的3D模型。
-        通过特征匹配和深度融合来提高精度。
+        按环绕拍摄顺序加权融合各视角深度。
 
         Args:
             image_paths: 多视角图片路径列表
@@ -1346,41 +1354,7 @@ class AGICamera:
         if len(image_paths) < 2:
             raise ValueError("多视角重建需要至少2张图片")
 
-        # 加载所有图片
-        images = []
-        for path in image_paths:
-            img = imread_safe(path)
-            if img is not None:
-                images.append(img)
-
-        if len(images) < 2:
-            raise ValueError("无法加载足够的图片")
-
-        print(f"[多视角3D] 加载了 {len(images)} 张图片")
-
-        # 1. 提取每张图片的深度图
-        depth_maps = []
-        for i, img in enumerate(images):
-            depth = self.generator.depth_estimator.estimate_depth(img)
-            depth_maps.append(depth)
-            print(f"[多视角3D] 处理图片 {i+1}/{len(images)} 的深度图")
-
-        # 2. 提取特征点并进行匹配
-        keypoints_list, descriptors_list = self._extract_features(images)
-
-        # 3. 估计相机位姿（简化版本：假设环绕拍摄）
-        num_views = len(images)
-        camera_angles = [2 * math.pi * i / num_views for i in range(num_views)]
-
-        # 4. 融合多视角深度信息
-        fused_depth, fused_color = self._fuse_multiview(
-            images, depth_maps, camera_angles
-        )
-
-        # 5. 生成3D网格
-        mesh = self.generator.generate_3d_mesh(
-            fused_color, depth_scale, mesh_resolution
-        )
+        fused_depth, fused_color = self._fuse_multiview(image_paths)
 
         # 使用融合后的深度重新生成顶点
         h, w = fused_depth.shape[:2]
@@ -1395,9 +1369,9 @@ class AGICamera:
             fused_color_resized, fused_depth_resized, depth_scale
         )
 
-        mesh.normals = self.generator._compute_normals(vertices, mesh.faces)
-        mesh.vertices = vertices
-        mesh.colors = colors
+        faces = self.generator._create_faces(new_h, new_w)
+        mesh = Mesh3D(vertices, faces, self.generator._compute_normals(vertices, faces),
+                      colors, self.generator._create_uvs(new_h, new_w), fused_color)
 
         # 6. 生成预览动画
         frames = self.renderer.render_rotation_frames(mesh, 60, 'y')
@@ -1405,54 +1379,33 @@ class AGICamera:
         print(f"[多视角3D] 3D模型生成完成")
         return mesh, frames
 
-    def _extract_features(self, images: List[np.ndarray]) -> Tuple[List, List]:
-        """提取图像特征点"""
-        # 使用ORB特征检测器
-        orb = cv2.ORB_create(nfeatures=1000)
-
-        keypoints_list = []
-        descriptors_list = []
-
-        for img in images:
-            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            kp, desc = orb.detectAndCompute(gray, None)
-            keypoints_list.append(kp)
-            descriptors_list.append(desc)
-
-        return keypoints_list, descriptors_list
-
-    def _fuse_multiview(self, images: List[np.ndarray],
-                        depth_maps: List[np.ndarray],
-                        camera_angles: List[float]) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        融合多视角深度和颜色信息
-
-        Args:
-            images: 图像列表
-            depth_maps: 深度图列表
-            camera_angles: 相机角度列表
-
-        Returns:
-            (fused_depth, fused_color): 融合后的深度图和颜色图
-        """
-        # 使用第一张图片的尺寸作为基准
-        base_h, base_w = images[0].shape[:2]
-
-        # 初始化融合结果
-        fused_depth = np.zeros((base_h, base_w), dtype=np.float32)
-        fused_color = np.zeros((base_h, base_w, 3), dtype=np.float32)
-        weight_sum = np.zeros((base_h, base_w), dtype=np.float32)
-
-        for i, (img, depth, angle) in enumerate(zip(images, depth_maps, camera_angles)):
+    def _fuse_multiview(self, image_paths):
+        """Stream views into a fixed-size accumulator instead of caching all RGB and depth maps."""
+        valid_count = 0
+        for index, path in enumerate(image_paths):
+            source = imread_safe(path)
+            if source is None:
+                continue
+            img = limited_image(source, 768 if low_memory() else 1536)
+            del source
+            depth = self.generator.depth_estimator.estimate_depth(img)
+            if not valid_count:
+                first_index = index
+                base_h, base_w = img.shape[:2]
+                fused_depth = np.zeros((base_h, base_w), dtype=np.float32)
+                fused_color = np.zeros((base_h, base_w, 3), dtype=np.float32)
+                weight_sum = np.zeros((base_h, base_w), dtype=np.float32)
+            valid_count += 1
+            angle = 2 * math.pi * (index - first_index) / len(image_paths)
             # 调整图片尺寸
             img_resized = cv2.resize(img, (base_w, base_h))
             depth_resized = cv2.resize(depth, (base_w, base_h))
 
             # 计算权重（基于视角角度，正面权重更高）
             # 假设第一张图片是正面
-            angle_diff = abs(angle - camera_angles[0])
+            angle_diff = abs(angle)
             angle_diff = min(angle_diff, 2 * math.pi - angle_diff)
-            weight = math.cos(angle_diff * 0.5) ** 2  # 正面权重更高
+            weight = 0.25 + 0.75 * math.cos(angle_diff * 0.5) ** 2  # 两张图时第二张也要参与融合
 
             # 根据深度质量调整权重（高对比度区域权重更高）
             depth_gradient = cv2.Sobel(depth_resized, cv2.CV_32F, 1, 1)
@@ -1468,7 +1421,9 @@ class AGICamera:
             fused_color += img_resized.astype(np.float32) * combined_weight[:, :, np.newaxis]
             weight_sum += combined_weight
 
-        # 归一化
+        if valid_count < 2:
+            raise ValueError("无法加载足够的图片")
+
         weight_sum = np.maximum(weight_sum, 1e-6)
         fused_depth /= weight_sum
         fused_color /= weight_sum[:, :, np.newaxis]

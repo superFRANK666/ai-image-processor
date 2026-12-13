@@ -206,14 +206,14 @@ class NLPColorParser:
     def _init_text_encoder(self):
         """初始化文本编码器用于语义理解"""
         try:
-            from sentence_transformers import SentenceTransformer
             from pathlib import Path
 
             # 优先使用本地模型
             local_model_path = Path(__file__).parent.parent.parent / "models" / "paraphrase-multilingual-MiniLM-L12-v2"
             if local_model_path.exists() and (local_model_path / "model.safetensors").exists():
                 print(f"加载本地模型: {local_model_path}")
-                self.text_encoder = SentenceTransformer(str(local_model_path))
+                from .image_retrieval import load_encoder
+                self.text_encoder = load_encoder(str(local_model_path), local_files_only=True)
             else:
                 self.text_encoder = None
         except Exception as e:

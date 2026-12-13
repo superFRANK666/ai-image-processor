@@ -4,6 +4,7 @@ AI全模态影像处理软件主界面
 """
 
 import sys
+import weakref
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 import numpy as np
@@ -40,6 +41,7 @@ from .style_sheet import get_dark_style
 
 # 导入配置 (使用相对导入)
 from ..core.config import UI_CONFIG, SUPPORTED_FORMATS, IMAGE_INDEX_DIR, APP_VERSION
+from ..core.runtime import low_memory
 from ..core.model_manager import ModelManager
 
 # 延迟导入 AI 模块（类型检查时导入,运行时延迟）
@@ -79,7 +81,7 @@ class MainWindow(QMainWindow):
 
     # 历史记录最大数量
     MAX_HISTORY = 20
-    HISTORY_BYTES = 192 * 1024 * 1024
+    HISTORY_BYTES = (64 if low_memory() else 192) * 1024 * 1024
 
     def __init__(self):
         super().__init__()
@@ -93,6 +95,7 @@ class MainWindow(QMainWindow):
         # 历史记录栈（用于撤销功能）
         self._history_stack = []
         self._redo_stack = []
+        self._saved_image = None
         self._pending_grade = None
         self._closing = False
         self.setAcceptDrops(True)
@@ -244,7 +247,7 @@ class MainWindow(QMainWindow):
 
     def _setup_ui(self):
         """设置UI布局"""
-        self.setWindowTitle(UI_CONFIG["window_title"])
+        self.setWindowTitle(UI_CONFIG["window_title"] + "[*]")
         self.resize(*UI_CONFIG["default_size"])
         self.setMinimumSize(*UI_CONFIG["min_size"])
 
@@ -500,7 +503,18 @@ class MainWindow(QMainWindow):
         self.load_image(event.mimeData().urls()[0].toLocalFile())
         event.acceptProposedAction()
 
+    def _may_discard(self):
+        if not self.isWindowModified() and not self.color_panel._debounce_timer.isActive():
+            return True
+        return QMessageBox.question(
+            self, "尚未保存", "当前图片有未保存的调整。要放弃这些调整吗？",
+            QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel
+        ) == QMessageBox.Discard
+
     def load_image(self, file_path):
+        if not self._idle() or not self._may_discard():
+            return
+        self.color_panel._debounce_timer.stop()
         self._start(
             lambda: imread_safe(file_path),
             lambda image: self._opened(image, file_path),
@@ -515,6 +529,7 @@ class MainWindow(QMainWindow):
         self.toggle_compare(False)
         self.current_file_path = path
         self.original_image = image
+        self._saved_image = weakref.ref(image)
         self._history_stack.clear()
         self._redo_stack.clear()
         self._display(image, None)
@@ -528,6 +543,7 @@ class MainWindow(QMainWindow):
 
     def _display(self, image, params):
         self.current_image = image
+        self.setWindowModified(self._saved_image is not None and self._saved_image() is not image)
         self.color_panel.setEnabled(True)
         self._current_params = params
         self.image_viewer.set_image(image)
@@ -576,6 +592,8 @@ class MainWindow(QMainWindow):
                 )
                 return
             self.current_file_path = path
+            self._saved_image = weakref.ref(image)
+            self.setWindowModified(False)
             self._update_info()
             self.statusbar.showMessage(f"已保存到 {path}", 3000)
 
@@ -870,7 +888,8 @@ class MainWindow(QMainWindow):
         """3D生成完成回调"""
         self.progress_bar.hide()
         self.agi_panel.set_mesh(mesh)
-        self.statusbar.showMessage("3D模型生成完成", 3000)
+        depth = self.model_manager.get_model("agi_camera").generator.depth_estimator
+        self.statusbar.showMessage(f"3D 模型已生成 · {depth.backend} / {depth.device.upper()}", 5000)
 
     def generate_animation(self, params):
         image = self.current_image
@@ -952,7 +971,10 @@ class MainWindow(QMainWindow):
         def run():
             camera = self._model("agi_camera")
             camera.set_image(image)
-            return getattr(camera, method)(*args)
+            mask = getattr(camera, method)(*args)
+            if mask is None or not mask.any():
+                return None
+            return camera.get_mask_overlay()
 
         if image is not None:
             self._start(run, self._on_segment_finished, "分割物体")
@@ -966,17 +988,14 @@ class MainWindow(QMainWindow):
     def _on_object_path_selected(self, points):
         self._segment("select_object_with_path", points)
 
-    def _on_segment_finished(self, mask):
-        """分割完成回调"""
-        print(f"[MainWindow] 分割结果: {'成功' if mask is not None else '失败'}")
-
-        if mask is not None:
-            # 更新预览
-            overlay = self.model_manager.get_model("agi_camera").get_mask_overlay()
-            if overlay is not None:
-                self.agi_panel.update_selection_preview(overlay)
+    def _on_segment_finished(self, overlay):
+        if overlay is not None:
+            self.agi_panel.update_selection_preview(overlay)
             self.agi_panel.set_selection_result(True, "物体已选中")
-            self.statusbar.showMessage("物体分割完成", 3000)
+            segmenter = self.model_manager.get_model("agi_camera").segmenter
+            backend = segmenter.last_backend
+            device = segmenter.device if backend == "MobileSAM" else "cpu"
+            self.statusbar.showMessage(f"物体分割完成 · {backend} / {device.upper()}", 5000)
         else:
             self.agi_panel.set_selection_result(False, "分割失败，请重试")
             self.statusbar.showMessage("物体分割失败", 3000)
@@ -1035,6 +1054,10 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event):
+        if not self._closing and not self._may_discard():
+            event.ignore()
+            return
+        self.color_panel._debounce_timer.stop()
         self._closing = True
         if self.thread is not None or self.model_manager.has_workers():
             event.ignore()

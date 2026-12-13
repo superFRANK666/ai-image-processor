@@ -3,8 +3,10 @@
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Qt, QSize
 from PySide6.QtGui import QImage, QImageReader
 
+from ..core.runtime import low_memory
+
 _pool = QThreadPool()
-_pool.setMaxThreadCount(2)
+_pool.setMaxThreadCount(1 if low_memory() else 2)
 
 
 class _Result(QObject):

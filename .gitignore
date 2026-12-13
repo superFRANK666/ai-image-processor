@@ -86,3 +86,8 @@ coverage.xml
 
 # Jupyter
 .ipynb_checkpoints/
+
+# Local camera benchmark results
+/cpu.npz
+/mps.npz
+/cuda.npz

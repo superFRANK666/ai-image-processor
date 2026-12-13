@@ -7,6 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 import pytest
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 from src.ai import ColorGradingParams, ColorGradingEngine, NLPColorParser
 from src.ai import image_retrieval
@@ -30,7 +31,7 @@ def until(app, predicate):
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     monkeypatch.setattr(image_retrieval, "chromadb", None)
-    monkeypatch.setattr(image_retrieval, "SentenceTransformer", None)
+    monkeypatch.setattr(image_retrieval, "load_encoder", None)
     return image_retrieval.ImageIndexDatabase(tmp_path)
 
 
@@ -45,8 +46,11 @@ def editor(app, tmp_path, monkeypatch, db):
     until(app, lambda: window.thread is None)
     assert window.current_image is not None
     yield window
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
     window.close()
     until(app, lambda: not window.isVisible())
+    window.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 def test_atomic_save(tmp_path, monkeypatch):
@@ -171,7 +175,7 @@ def test_clip_separate_encoders(db, monkeypatch):
     vision, text = Mock(), Mock()
     vision.encode.return_value = np.ones(512, dtype=np.float32)
     factory = Mock(side_effect=[vision, text])
-    monkeypatch.setattr(image_retrieval, "SentenceTransformer", factory)
+    monkeypatch.setattr(image_retrieval, "load_encoder", factory)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     extractor = db.feature_extractor
     extractor.local_model_path = "clip-ViT-B-32-multilingual-v1"
@@ -235,3 +239,54 @@ def test_cancel_import(app, editor, db, monkeypatch):
     until(app, lambda: editor.thread is None)
     assert add.call_count == 1
     assert editor.library_panel.isEnabled()
+
+
+def test_dirty_edits_survive_cancel_and_clear_after_save(
+    app, editor, tmp_path, monkeypatch
+):
+    editor.apply_color_grading(ColorGradingParams(exposure=0.5))
+    until(app, lambda: editor.thread is None)
+    assert editor.isWindowModified()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+    editor.load_image(editor.current_file_path)
+    assert editor.thread is None
+    assert not editor.close()
+    editor._save(str(tmp_path / "调整.png"))
+    until(app, lambda: editor.thread is None)
+    assert not editor.isWindowModified()
+    editor.undo()
+    assert editor.isWindowModified()
+    editor.redo()
+    assert not editor.isWindowModified()
+
+
+@pytest.mark.parametrize("picker", [True, False])
+def test_dialog_search_ignores_stale_results(app, editor, db, monkeypatch, picker):
+    from src.ui.image_picker_dialog import ImagePickerDialog
+    from src.ui.library_manager_dialog import LibraryManagerDialog
+
+    running, release = threading.Event(), threading.Event()
+
+    def search(query, top_k):
+        if query == "first":
+            running.set()
+            release.wait(3)
+        return [
+            {"path": editor.current_file_path, "metadata": {"name": query}, "id": query}
+        ]
+
+    monkeypatch.setattr(db, "search_by_text", search)
+    dialog = (ImagePickerDialog if picker else LibraryManagerDialog)(db)
+    dialog.show()
+    accepted = []
+    dialog.search.completed.connect(accepted.append)
+    dialog.search_input.setText("first")
+    dialog._on_search()
+    until(app, running.is_set)
+    dialog.search_input.setText("second")
+    dialog._on_search()
+    release.set()
+    until(app, lambda: len(accepted) > 0)
+    assert [row[0]["id"] for row in accepted] == ["second"]
+    dialog.reject()
+    dialog.deleteLater()

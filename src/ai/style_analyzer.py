@@ -7,6 +7,7 @@ import cv2
 from typing import Dict, List, Any, Optional
 from dataclasses import dataclass
 
+from ..core.runtime import limited_image, low_memory
 from .image_retrieval import ImageFeatureExtractor
 
 @dataclass
@@ -72,7 +73,10 @@ class StyleAnalyzer:
         全方位分析图像风格
         """
         # 1. 基础视觉分析 (结构/色彩/背景)
+        h, w = image.shape[:2]
+        image = limited_image(image, 768 if low_memory() else 1536)
         structure = self._analyze_structure(image)
+        structure.update(width=w, height=h, aspect_ratio=w / h)
         color = self._analyze_color(image)
         background = self._analyze_background(image)
         

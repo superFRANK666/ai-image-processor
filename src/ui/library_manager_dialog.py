@@ -5,12 +5,11 @@
 from __future__ import annotations
 import os
 from pathlib import Path
-import cv2
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
-from ..utils.image_io import imread as imread_safe
 
 from .thumbnails import load_thumbnail
+from .library_search import LibrarySearch
 from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QListWidget, QListWidgetItem, QLineEdit,
@@ -18,7 +17,7 @@ from PySide6.QtWidgets import (
     QMenu
 )
 from PySide6.QtCore import Qt, Signal, QSize
-from PySide6.QtGui import QIcon, QPixmap, QImage
+from PySide6.QtGui import QIcon, QPixmap
 
 # 使用相对导入项目模块
 from typing import TYPE_CHECKING
@@ -35,6 +34,9 @@ class LibraryManagerDialog(QDialog):
     def __init__(self, image_db: ImageIndexDatabase, parent=None):
         super().__init__(parent)
         self.image_db = image_db
+        self.search = LibrarySearch(self)
+        self.search.completed.connect(self._show_images)
+        self.search.failed.connect(self._search_error)
         self.setWindowTitle("图像库管理")
         self.resize(1000, 700)
         
@@ -117,7 +119,7 @@ class LibraryManagerDialog(QDialog):
         
         # 右侧详情
         self.detail_panel = QGroupBox("图片详情")
-        self.detail_panel.setWidth(300)
+        self.detail_panel.setFixedWidth(300)
         detail_layout = QVBoxLayout(self.detail_panel)
         
         self.img_preview = QLabel("无预览")
@@ -165,28 +167,28 @@ class LibraryManagerDialog(QDialog):
         
         offset = page_index * self.page_size
         
-        # 判断是全部列表还是搜索结果（这里简化逻辑，暂只支持全部）
-        # 如果需要支持搜索分页，需要修改ImageIndexDatabase的搜索接口支持分页
-        # 目前搜索结果通常较少，可以一次性显示
-        if self.search_input.text().strip():
-            # 搜索模式 (复用search_by_text，不支持分页)
-            results = self.image_db.search_by_text(self.search_input.text().strip(), top_k=100)
-            self.images_data = results
+        self.search.cancel()
+        query = self.search_input.text().strip()
+        if query:
             self.current_page = 0
             self.btn_prev.setEnabled(False)
             self.btn_next.setEnabled(False)
             self.lbl_page.setText("搜索结果")
+            self.status_bar.setText("搜索中…")
+            self.search.start(self.image_db, query, 100)
+            return
         else:
-            # 浏览模式
-            # 注意：get_all_images是从db获取
             total_count = self.image_db.get_image_count()
-            self.images_data = self.image_db.get_all_images(limit=self.page_size, offset=offset)
-            
+            images = self.image_db.get_all_images(limit=self.page_size, offset=offset)
             # 更新分页按钮状态
             self.btn_prev.setEnabled(page_index > 0)
             self.btn_next.setEnabled((offset + self.page_size) < total_count)
             self.lbl_page.setText(f"第 {page_index + 1} 页 (共 {total_count} 张)")
             
+        self._show_images(images)
+
+    def _show_images(self, images):
+        self.images_data = images
         # 填充列表项
         for img in self.images_data:
             item = QListWidgetItem()
@@ -220,6 +222,9 @@ class LibraryManagerDialog(QDialog):
         self.current_page += 1
         self.refresh_library()
         
+    def _search_error(self, error):
+        self.status_bar.setText(f"搜索失败：{error}")
+
     def _on_search(self):
         self.current_page = 0
         self.refresh_library()
@@ -239,26 +244,20 @@ class LibraryManagerDialog(QDialog):
         self.lbl_id.setText(str(data['id'])[:8] + "...")
         self.lbl_path.setText(path)
         
-        # 加载预览图
-        try:
-            image = imread_safe(path)
-            if image is not None:
-                h, w = image.shape[:2]
-                self.lbl_resolution.setText(f"{w} x {h}")
-                
-                # 显示预览
-                rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                h, w, ch = rgb.shape
-                qimg = QImage(rgb.data, w, h, ch * w, QImage.Format_RGB888)
-                pixmap = QPixmap.fromImage(qimg)
-                
-                # 适应Label大小
-                scaled = pixmap.scaled(self.img_preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                self.img_preview.setPixmap(scaled)
-            else:
-                self.img_preview.setText("加载失败")
-        except Exception:
-            self.img_preview.setText("预览出错")
+        metadata = data.get("metadata", {})
+        self.lbl_resolution.setText(f"{metadata.get('width', '?')} × {metadata.get('height', '?')}")
+        self.img_preview.setText("加载中…")
+        load_thumbnail(data["id"], path, 720, self._show_preview)
+
+    def _show_preview(self, key, image):
+        items = self.list_widget.selectedItems()
+        if not items or items[0].data(Qt.UserRole)["id"] != key:
+            return
+        if image.isNull():
+            self.img_preview.setText("加载失败")
+        else:
+            self.img_preview.setPixmap(QPixmap.fromImage(image).scaled(
+                self.img_preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def _on_import_clicked(self):
         """导入图片"""

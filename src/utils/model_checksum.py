@@ -7,6 +7,10 @@ import json
 from pathlib import Path
 from typing import Optional, Dict
 from tqdm import tqdm
+if __package__:
+    from .model_download import SAM_HASH
+else:
+    from model_download import SAM_HASH
 
 
 def calculate_sha256(file_path: Path, chunk_size: int = 8192) -> str:
@@ -194,7 +198,7 @@ def generate_checksums(model_dir: Path, file_patterns: Optional[list] = None):
 # 已知模型的SHA256校验和（由社区维护）
 KNOWN_MODEL_CHECKSUMS = {
     "mobile_sam.pt": {
-        "sha256": "f3c0d8cda613564d499310dab6c812cd80d9de20dd0e7d7b3ea0cd86ff5c76d6",
+        "sha256": SAM_HASH,
         "size_mb": 39.0,
         "source": "官方发布"
     },

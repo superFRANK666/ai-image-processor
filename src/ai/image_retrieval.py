@@ -15,6 +15,8 @@ import hashlib
 from dataclasses import dataclass, field
 import cv2
 import logging
+import threading
+from ..core.runtime import limited_image, low_memory, torch_device
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 from ..utils.image_io import imread as imread_safe
@@ -28,15 +30,11 @@ try:
 except ImportError:
     chromadb = None
 
-try:
-    from sentence_transformers import SentenceTransformer
-except ImportError:
-    SentenceTransformer = None
-
-try:
-    import onnxruntime as ort
-except ImportError:
-    ort = None
+def load_encoder(path, use_gpu=True, **kwargs):
+    # Keep the heavy Torch import out of the initial database load.
+    from sentence_transformers import SentenceTransformer as encoder
+    import torch
+    return encoder(path, device=torch_device(torch, use_gpu), **kwargs)
 
 
 # 多语言CLIP模型配置
@@ -238,6 +236,7 @@ class ImageFeatureExtractor:
         self.image_model = None
         self.embedding_dim = 512
         self._model_init_attempted = False
+        self._init_lock = threading.Lock()
         self._is_multilingual = False  # 标记是否为多语言模型
 
         # 检查本地模型路径
@@ -254,13 +253,17 @@ class ImageFeatureExtractor:
                 self.local_model_path = str(english_path)
 
     def _init_model(self):
+        with self._init_lock:
+            self._load_model()
+
+    def _load_model(self):
         """延迟初始化CLIP模型 (支持多语言)"""
         if self._model_init_attempted:
             return
 
-        self._model_init_attempted = True
 
-        if SentenceTransformer is None:
+        if load_encoder is None:
+            self._model_init_attempted = True
             logger.warning("无法加载文本编码器: No module named 'sentence_transformers'")
             print("警告: 无法加载文本编码器: No module named 'sentence_transformers'")
             return
@@ -272,7 +275,7 @@ class ImageFeatureExtractor:
         text = self.local_model_path or MULTILINGUAL_CLIP_MODELS.get(self.model_name)
         try:
             def load(path):
-                return SentenceTransformer(str(path), local_files_only=True)
+                return load_encoder(str(path), local_files_only=True, use_gpu=self.use_gpu)
 
             multilingual = "multilingual" in str(text).lower()
             if multilingual:
@@ -290,6 +293,8 @@ class ImageFeatureExtractor:
             self._is_multilingual = multilingual
         except Exception as exc:
             logger.warning("CLIP 不可用，使用本地传统特征: %s", exc)
+        finally:
+            self._model_init_attempted = True
 
     def extract_features(self, image: np.ndarray, image_path: str = "",
                         use_enhancement: bool = True) -> ImageFeature:
@@ -304,6 +309,8 @@ class ImageFeatureExtractor:
         Returns:
             ImageFeature: 图像特征对象
         """
+        h, w = image.shape[:2]
+        image = limited_image(image, 768 if low_memory() else 1536)
         # 图像预处理增强
         if self.enable_preprocessing and use_enhancement:
             enhanced_image = ImagePreprocessor.enhance_for_feature_extraction(image)
@@ -321,6 +328,7 @@ class ImageFeatureExtractor:
 
         # 提取元数据
         metadata = self._extract_metadata(image)
+        metadata.update(width=w, height=h, aspect_ratio=w / h)
 
         # 提取纹理特征 (新增)
         texture_features = self._extract_texture_features(image)

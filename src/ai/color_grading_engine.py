@@ -7,11 +7,7 @@ from typing import Optional
 import cv2
 from pathlib import Path
 
-try:
-    import onnxruntime as ort
-except ImportError:
-    ort = None
-
+from ..core.runtime import low_memory
 from .nlp_color_parser import ColorGradingParams
 
 
@@ -29,17 +25,22 @@ class ColorGradingEngine:
             model_path: ONNX模型路径(可选)
             use_gpu: 是否使用GPU加速
         """
+        self.tile_pixels = (256 if low_memory() else 1024) * 1024
         self.model_path = model_path
         self.use_gpu = use_gpu
         self.session = None
 
-        if model_path and model_path.exists() and ort:
+        if model_path and model_path.exists():
             self._load_model()
 
     def _load_model(self):
         """加载ONNX模型"""
-        providers = ['CUDAExecutionProvider', 'CPUExecutionProvider'] if self.use_gpu else ['CPUExecutionProvider']
         try:
+            import os
+            import onnxruntime as ort
+            providers = ["CPUExecutionProvider"]
+            if self.use_gpu and os.getenv("AIP_DEVICE") != "cpu" and "CUDAExecutionProvider" in ort.get_available_providers():
+                providers.insert(0, "CUDAExecutionProvider")
             self.session = ort.InferenceSession(str(self.model_path), providers=providers)
         except Exception as e:
             print(f"模型加载失败: {e}")
@@ -56,6 +57,39 @@ class ColorGradingEngine:
         Returns:
             调色后的图像
         """
+        h, w = image.shape[:2]
+        if not h or not w or image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
+            raise ValueError("需要非空的 8 位 BGR 图像")
+        rows = max(1, self.tile_pixels // w)
+        if rows >= h:
+            return self._finish(self._basic(image, params), params, 0, h, None)
+
+        # GaussianBlur(sigma=10, uint8) uses a radius of 30. Keep a halo
+        # on both sides so interior strip boundaries never act as edges.
+        def strips():
+            halo = 32 if params.clarity else 0
+            for y in range(0, h, rows):
+                start = max(0, y - halo)
+                block = self._basic(image[start:y + rows + halo], params)
+                yield y, block[y - start:y - start + rows]
+
+        light = None
+        if params.dehaze:
+            # One global percentile, computed without retaining float strips.
+            counts = np.zeros(256, dtype=np.int64)
+            for _, block in strips():
+                dark = np.clip(block.min(axis=2) * 255, 0, 255).astype(np.uint8)
+                counts += np.bincount(dark.ravel(), minlength=256)
+            rank = (h * w - 1) * 0.99
+            lo, hi = np.searchsorted(counts.cumsum(), [int(rank), int(np.ceil(rank))], side="right")
+            light = np.float32(lo + (hi - lo) * (rank - int(rank)))
+
+        output = np.empty_like(image)
+        for y, block in strips():
+            output[y:y + rows] = self._finish(block, params, y, h, light)
+        return output
+
+    def _basic(self, image, params):
         # 转换为浮点数进行处理
         img = image.astype(np.float32) / 255.0
 
@@ -85,9 +119,11 @@ class ColorGradingEngine:
         if params.clarity != 0:
             img = self._adjust_clarity(img, params.clarity)
 
-        # 9. 去雾
-        if params.dehaze != 0:
-            img = self._dehaze(img, params.dehaze)
+        return img
+
+    def _finish(self, img, params, y, height, light):
+        if params.dehaze:
+            img = self._dehaze(img, params.dehaze, light)
 
         # 10. 分离色调
         if params.split_tone_shadows != [0, 0, 0] or params.split_tone_highlights != [255, 255, 255]:
@@ -100,7 +136,7 @@ class ColorGradingEngine:
 
         # 12. 暗角
         if params.vignette > 0:
-            img = self._apply_vignette(img, params.vignette)
+            img = self._apply_vignette(img, params.vignette, y, height)
 
         # 13. 颗粒
         if params.grain > 0:
@@ -240,7 +276,7 @@ class ColorGradingEngine:
         result = cv2.addWeighted(img_uint8, factor, blur, 1 - factor, 0)
         return result.astype(np.float32) / 255.0
 
-    def _dehaze(self, img: np.ndarray, strength: float) -> np.ndarray:
+    def _dehaze(self, img: np.ndarray, strength: float, atmospheric_light=None) -> np.ndarray:
         """去雾效果"""
         if strength == 0:
             return img
@@ -249,8 +285,8 @@ class ColorGradingEngine:
         img_uint8 = np.clip(img * 255, 0, 255).astype(np.uint8)
 
         # 估计大气光
-        dark_channel = np.min(img_uint8, axis=2)
-        atmospheric_light = np.float32(np.percentile(dark_channel, 99))
+        if atmospheric_light is None:
+            atmospheric_light = np.float32(np.percentile(img_uint8.min(axis=2), 99))
 
         # 去雾
         factor = min(0.95, strength / 100.0)
@@ -294,16 +330,17 @@ class ColorGradingEngine:
         result = img * (1 - fade) + black_point + img * fade * 0.7
         return np.clip(result, 0, 1)
 
-    def _apply_vignette(self, img: np.ndarray, strength: float) -> np.ndarray:
+    def _apply_vignette(self, img: np.ndarray, strength: float, offset=0, height=None) -> np.ndarray:
         """暗角效果"""
         if strength <= 0:
             return img
 
         h, w = img.shape[:2]
-        y = np.arange(h, dtype=np.float32) - (h - 1) / 2
+        height = height or h
+        y = np.arange(offset, offset + h, dtype=np.float32) - (height - 1) / 2
         x = np.arange(w, dtype=np.float32) - (w - 1) / 2
         distance_sq = y[:, None] ** 2 + x ** 2
-        distance_sq *= (strength / 100.0) / max(float(distance_sq.max()), 1.0)
+        distance_sq *= (strength / 100.0) / max(float(np.float32((height - 1) / 2) ** 2 + x[0] ** 2), 1.0)
         return img * (1 - distance_sq[:, :, None])
 
     def _apply_grain(self, img: np.ndarray, amount: float) -> np.ndarray:

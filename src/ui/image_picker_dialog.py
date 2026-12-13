@@ -8,6 +8,7 @@ from pathlib import Path
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 
 from .thumbnails import load_thumbnail
+from .library_search import LibrarySearch
 from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QTabWidget, QGridLayout, QScrollArea, QLineEdit,
@@ -105,6 +106,9 @@ class ImagePickerDialog(QDialog):
                  multi_select: bool = True, parent=None):
         super().__init__(parent)
         self.image_db = image_db
+        self.search = LibrarySearch(self)
+        self.search.completed.connect(self._results)
+        self.search.failed.connect(self._search_error)
         self.multi_select = multi_select
         self._selected_paths: List[str] = []
         self._thumbnails: List[SelectableImageThumbnail] = []
@@ -246,6 +250,9 @@ class ImagePickerDialog(QDialog):
                 self._selected_paths = [file]
                 self._update_selection_display()
 
+    def _search_error(self, error):
+        self.status_label.setText(f"搜索失败：{error}")
+
     def _on_search(self):
         """搜索图像库"""
         if not self.image_db:
@@ -253,14 +260,17 @@ class ImagePickerDialog(QDialog):
 
         query = self.search_input.text().strip()
         if query:
-            results = self.image_db.search_by_text(query, top_k=50)
+            self.status_label.setText("搜索中…")
+            self.search.start(self.image_db, query, 50)
         else:
-            results = self.image_db.get_images_by_group("全部", limit=50)
+            self._refresh_library()
 
-        self._show_thumbnails(results)
+    def _results(self, rows):
+        self.status_label.setText(f"搜索结果：{len(rows)} 张")
+        self._show_thumbnails(rows)
 
     def _refresh_library(self):
-        """刷新图像库"""
+        self.search.cancel()
         if not self.image_db:
             self.status_label.setText("图像库未初始化")
             return
@@ -377,7 +387,9 @@ def pick_images(image_db: Optional["ImageIndexDatabase"] = None,
         选中的文件路径列表，如果取消则返回None
     """
     dialog = ImagePickerDialog(image_db, multi_select, parent)
-    if dialog.exec() == QDialog.Accepted:
-        paths = dialog.get_selected_paths()
-        return paths if paths else None
+    try:
+        if dialog.exec() == QDialog.Accepted:
+            return dialog.get_selected_paths() or None
+    finally:
+        dialog.deleteLater()
     return None

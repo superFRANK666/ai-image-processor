@@ -10,7 +10,7 @@ AI Image Processor is a desktop application for local AI-powered image workflows
 
 The project is designed for local/offline usage after model download, with a PySide6 GUI and modular AI backends.
 
-[桌面编辑器使用说明、审查结果与验证范围](docs/EDITOR_REVIEW.md)
+[第二轮性能实测、设备选择与复测命令](docs/PERFORMANCE.md) · [第一轮桌面编辑器审查](docs/EDITOR_REVIEW.md)
 
 ## Key Features
 
@@ -83,11 +83,13 @@ pip install -r requirements.txt
 Optional GPU ONNX runtime:
 - Replace `onnxruntime` with `onnxruntime-gpu` in your environment.
 
-### 3. Download required models
+### 3. Download models
 
 ```bash
 python scripts/download_all_models.py
 ```
+
+To install only the pinned Depth Anything and MobileSAM weights, run `python scripts/download_all_models.py --camera`. Back up custom weights in the same folders first. A verified download replaces mismatched files. For Qwen, use `--only qwen` and enable the local configuration. Model loaders use local files or cached snapshots.
 
 Model weights are intentionally not tracked in Git. The retrieval backend loads cached or local CLIP encoders only. After upgrading from a text-only CLIP installation, rerun the download script and rebuild the library index once. Without ChromaDB the library is temporary.
 
@@ -110,6 +112,8 @@ python main.py
 Helper launchers:
 - Windows: `run.bat`
 - Linux/macOS: `bash run.sh`
+
+Use `python main.py --low-memory` to reduce working memory and animation resolution. Add `--cpu` to disable accelerator inference. See [measurements and limitations](docs/PERFORMANCE.md).
 
 Useful flags:
 ```bash
