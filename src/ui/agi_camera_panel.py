@@ -415,6 +415,7 @@ class AGICameraPanel(QWidget):
     object_box_selected = Signal(int, int, int, int)  # 框选物体
     object_path_selected = Signal(list)  # 划线选择物体 (路径点列表)
     cutout_requested = Signal()
+    local_grade_requested = Signal()
     import_mask_requested = Signal()
     alpha_requested = Signal()
     selection_cleared = Signal()
@@ -489,8 +490,8 @@ class AGICameraPanel(QWidget):
         self.selection_status.setTextFormat(Qt.PlainText)
         self.selection_status.setStyleSheet("color: #888;")
         self.selection_status.setWordWrap(True)
-        selection_layout.addWidget(self.selection_status)
         actions = QHBoxLayout()
+        actions.addWidget(self.selection_status, 1)
         self.import_mask_btn = QPushButton("导入蒙版…")
         self.import_mask_btn.setToolTip("使用同尺寸图片的透明通道或灰度值，保留半透明边缘")
         self.import_mask_btn.setEnabled(False)
@@ -499,7 +500,12 @@ class AGICameraPanel(QWidget):
         self.alpha_btn.setToolTip("直接使用当前图片的透明度作为选区，保留半透明边缘")
         self.alpha_btn.setEnabled(False)
         actions.addWidget(self.alpha_btn)
-        actions.addStretch()
+        selection_layout.addLayout(actions)
+        actions = QHBoxLayout()
+        self.local_grade_btn = QPushButton("局部调色…")
+        self.local_grade_btn.setToolTip("为主体与背景分别套用配方，调整强度并导出副本")
+        self.local_grade_btn.setEnabled(False)
+        actions.addWidget(self.local_grade_btn)
         self.cutout_btn = QPushButton("抠图与换背景…")
         self.cutout_btn.setToolTip("用画笔修正选区，导出透明 PNG、纯色背景、虚化背景或蒙版")
         self.cutout_btn.setProperty("primary", True)
@@ -690,6 +696,7 @@ class AGICameraPanel(QWidget):
             button.clicked.connect(lambda checked, value=mode: self.image_view.set_selection_mode(value))
         self.clear_selection_btn.clicked.connect(self._on_clear_selection)
         self.cutout_btn.clicked.connect(lambda: self.cutout_requested.emit())
+        self.local_grade_btn.clicked.connect(lambda: self.local_grade_requested.emit())
         self.import_mask_btn.clicked.connect(lambda: self.import_mask_requested.emit())
         self.alpha_btn.clicked.connect(lambda: self.alpha_requested.emit())
 
@@ -722,6 +729,7 @@ class AGICameraPanel(QWidget):
         """清除选择"""
         self._has_selection = False
         self.cutout_btn.setEnabled(False)
+        self.local_grade_btn.setEnabled(False)
         self.generate_object_3d_btn.setEnabled(False)
         self.selection_status.setText("点击、框选或沿主体边缘划线")
         self.selection_status.setStyleSheet("color: #888;")
@@ -752,8 +760,9 @@ class AGICameraPanel(QWidget):
         self._has_selection = success
         self.generate_object_3d_btn.setEnabled(success)
         self.cutout_btn.setEnabled(success)
+        self.local_grade_btn.setEnabled(success)
         if success:
-            self.selection_status.setText("主体已选中，可抠图或生成 3D")
+            self.selection_status.setText("已选中主体")
             self.selection_status.setStyleSheet("color: #4CAF50;")
         else:
             self.image_view.set_mask(None)

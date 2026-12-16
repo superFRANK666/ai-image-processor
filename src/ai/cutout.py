@@ -12,6 +12,7 @@ import numpy as np
 from ..core.runtime import low_memory
 from ..utils.pixels import blend_pixels, open_still, oriented_8bit
 from ..utils.publication import write_new
+from .local_grading import LocalGrade, render_local
 
 
 @dataclass(frozen=True)
@@ -36,10 +37,13 @@ class CutoutOptions:
     blur: int = 24
     crop: bool = False
     padding: int = 12
+    local: LocalGrade | None = None
 
     def __post_init__(self):
-        if self.mode not in ("transparent", "solid", "blur", "mask", "photo"):
+        if self.mode not in ("transparent", "solid", "blur", "mask", "photo", "local"):
             raise ValueError("未知的抠图输出模式")
+        if self.mode == "local" and not isinstance(self.local, LocalGrade):
+            raise ValueError("缺少局部调色设置")
         if len(self.anchor) != 2 or not all(0 <= v <= 1 for v in self.anchor):
             raise ValueError("背景位置无效")
         if len(self.color) != 3 or not all(
@@ -171,7 +175,9 @@ def load_backdrop(options, shape, rect=None):
         return cv2.cvtColor(np.asarray(fitted), cv2.COLOR_RGB2BGR)
 
 
-def composite(image, alpha, options, *, backdrop=None, cancelled=lambda: False):
+def composite(
+    image, alpha, options, *, backdrop=None, source_alpha=None, cancelled=lambda: False
+):
     """Render from BGR + straight alpha, without changing the editor's buffers."""
     if (
         image.ndim != 3
@@ -184,6 +190,15 @@ def composite(image, alpha, options, *, backdrop=None, cancelled=lambda: False):
     left, top, right, bottom = bounds(alpha, options)
     if cancelled():
         raise InterruptedError()
+    if options.mode == "local":
+        return render_local(
+            image,
+            alpha,
+            options.local,
+            (left, top, right, bottom),
+            source_alpha=source_alpha,
+            cancelled=cancelled,
+        )
     if options.mode == "mask":
         return alpha[top:bottom, left:right].copy()
     transparent = options.mode == "transparent"
@@ -239,7 +254,16 @@ def composite(image, alpha, options, *, backdrop=None, cancelled=lambda: False):
     return output
 
 
-def save_cutout(path, image, mask, options, strokes=(), *, cancelled=lambda: False):
+def save_cutout(
+    path,
+    image,
+    mask,
+    options,
+    strokes=(),
+    *,
+    source_alpha=None,
+    cancelled=lambda: False,
+):
     """Render at source resolution and exclusively publish a new PNG."""
     target = Path(path)
     if target.suffix.lower() != ".png":
@@ -247,7 +271,9 @@ def save_cutout(path, image, mask, options, strokes=(), *, cancelled=lambda: Fal
     if cancelled():
         raise InterruptedError()
     alpha = refine_mask(mask, options, strokes)
-    output = composite(image, alpha, options, cancelled=cancelled)
+    output = composite(
+        image, alpha, options, source_alpha=source_alpha, cancelled=cancelled
+    )
     del alpha
     if cancelled():
         raise InterruptedError()

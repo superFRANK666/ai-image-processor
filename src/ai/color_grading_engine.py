@@ -59,6 +59,23 @@ class ColorGradingEngine:
         Returns:
             调色后的图像
         """
+        strips = self.grading_strips(image, params, cancelled=cancelled)
+        _, first = next(strips)
+        if len(first) == len(image):
+            return first
+        output = np.empty_like(image)
+        output[:len(first)] = first
+        del first
+        for y, block in strips:
+            output[y:y + len(block)] = block
+        return output
+
+    def grading_strips(self, image, params, *, cancelled=None):
+        """Yield full-width graded strips, or unmodified views for a neutral region.
+
+        The curve, grain, clarity halo, global dehaze and vignette coordinates
+        are shared between whole-frame and two-region editing.
+        """
         h, w = image.shape[:2]
         if not h or not w or image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
             raise ValueError("需要非空的 8 位 BGR 图像")
@@ -67,13 +84,19 @@ class ColorGradingEngine:
                 raise InterruptedError()
 
         check_cancelled()
+        rows = max(1, self.tile_pixels // w)
+        if params is None:
+            for y in range(0, h, rows):
+                check_cancelled()
+                yield y, image[y:y + rows]
+            return
         # One generator per render keeps grain stable across slider changes
         # and avoids restarting the noise pattern on each strip.
         rng = np.random.default_rng(57) if params.grain > 0 else None
         lut = curve_lut(params.tone_curve) if params.tone_curve is not None else None
-        rows = max(1, self.tile_pixels // w)
         if rows >= h:
-            return self._finish(self._basic(image, params), params, 0, h, None, rng, lut)
+            yield 0, self._finish(self._basic(image, params), params, 0, h, None, rng, lut)
+            return
 
         # GaussianBlur(sigma=10, uint8) uses a radius of 30. Keep a halo
         # on both sides so interior strip boundaries never act as edges.
@@ -96,10 +119,8 @@ class ColorGradingEngine:
             lo, hi = np.searchsorted(counts.cumsum(), [int(rank), int(np.ceil(rank))], side="right")
             light = np.float32(lo + (hi - lo) * (rank - int(rank)))
 
-        output = np.empty_like(image)
         for y, block in strips():
-            output[y:y + rows] = self._finish(block, params, y, h, light, rng, lut)
-        return output
+            yield y, self._finish(block, params, y, h, light, rng, lut)
 
     def _basic(self, image, params):
         # 转换为浮点数进行处理

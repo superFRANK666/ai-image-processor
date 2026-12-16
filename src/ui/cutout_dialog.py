@@ -15,10 +15,12 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QVBoxLayout,
@@ -34,13 +36,14 @@ from ..ai.cutout import (
     save_cutout,
 )
 from ..core.runtime import low_memory
-from ..utils.pixels import blend_pixels
+from ..utils.pixels import blend_pixels, output_pixels
 from .image_picker_dialog import pick_images
+from .local_grading import LocalGradeControls
 from .mask_canvas import MaskCanvas
 from .ui_utils import WheelBlocker
 
 
-def _proof(image, alpha, options, overlay, backdrop):
+def _proof(image, alpha, options, overlay, backdrop, source_alpha, cancelled):
     """Keep the entire image navigable while indicating the output crop."""
     crop = None
     if options.crop:
@@ -51,17 +54,36 @@ def _proof(image, alpha, options, overlay, backdrop):
         tint = np.full_like(image, (221, 175, 30))
         cv2.addWeighted(image, 0.55, tint, 0.45, 0, dst=tint)
         frame = blend_pixels(tint, image, alpha)
+        if options.mode == "local":
+            frame = output_pixels(frame, source_alpha, ".png")
     else:
-        frame = composite(image, alpha, replace(options, crop=False), backdrop=backdrop)
+        frame = composite(
+            image,
+            alpha,
+            replace(options, crop=False),
+            backdrop=backdrop,
+            source_alpha=source_alpha,
+            cancelled=cancelled,
+        )
     return frame, crop
 
 
 class _Render(QThread):
     def __init__(
-        self, kind, image, mask, options, strokes, scale=1, overlay=False, path=None
+        self,
+        kind,
+        image,
+        mask,
+        options,
+        strokes,
+        scale=1,
+        overlay=False,
+        path=None,
+        source_alpha=None,
     ):
         super().__init__()
         self.kind, self.image, self.mask = kind, image, mask
+        self.source_alpha = source_alpha
         self.options, self.strokes = options, tuple(strokes)
         self.scale, self.overlay, self.path = scale, overlay, path
         self.backdrop = None
@@ -77,6 +99,7 @@ class _Render(QThread):
                     self.mask,
                     self.options,
                     self.strokes,
+                    source_alpha=self.source_alpha,
                     cancelled=self.isInterruptionRequested,
                 )
                 return
@@ -92,7 +115,13 @@ class _Render(QThread):
                 if self.options.mode == "photo" and self.backdrop is None:
                     self.backdrop = load_backdrop(self.options, alpha.shape)
                 self.result = _proof(
-                    self.image, alpha, self.options, self.overlay, self.backdrop
+                    self.image,
+                    alpha,
+                    self.options,
+                    self.overlay,
+                    self.backdrop,
+                    self.source_alpha,
+                    self.isInterruptionRequested,
                 )
         except InterruptedError:
             self.error = "已取消"
@@ -101,12 +130,24 @@ class _Render(QThread):
 
 
 class CutoutDialog(QDialog):
-    def __init__(self, image, mask, source, parent=None, *, preserve_mask=False):
+    def __init__(
+        self,
+        image,
+        mask,
+        source,
+        parent=None,
+        *,
+        preserve_mask=False,
+        source_alpha=None,
+        local=False,
+        recipes=None,
+    ):
         super().__init__(parent)
-        self.setWindowTitle("抠图与换背景")
+        self.setWindowTitle("主体修整 · 抠图、换背景与局部调色")
         self.resize(1000, 650)
         self.setMinimumSize(770, 520)
         self.image, self.mask, self.source = image, mask, Path(source)
+        self.source_alpha = self.proxy_alpha = source_alpha
         self.selection = None
         self.worker = None
         self._closing = self._dirty = False
@@ -125,9 +166,13 @@ class CutoutDialog(QDialog):
             size = max(1, round(w * self._scale)), max(1, round(h * self._scale))
             self.proxy = cv2.resize(image, size, interpolation=cv2.INTER_LINEAR)
             self.proxy_mask = cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST)
+            if source_alpha is not None:
+                self.proxy_alpha = cv2.resize(source_alpha, size)
         else:
             self.proxy, self.proxy_mask = image, mask
-        self._setup()
+        self._setup(recipes or {})
+        if local:
+            self.mode.setCurrentIndex(self.mode.findData("local"))
         if preserve_mask:
             # Do not soften an existing matte a second time on reopen.
             self.feather.setValue(0)
@@ -141,7 +186,7 @@ class CutoutDialog(QDialog):
         control.installEventFilter(self._blocker)
         return control
 
-    def _setup(self):
+    def _setup(self, recipes):
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
         self.controls = QWidget()
@@ -186,6 +231,13 @@ class CutoutDialog(QDialog):
         self.overlay = QCheckBox("在原图上显示选区")
         view.addWidget(self.overlay)
         view.addStretch()
+        self.before_btn = QPushButton("按住看原图")
+        self.before_btn.setToolTip("按住对照进入工具时的画面，松开查看效果")
+        self.before_btn.pressed.connect(
+            lambda: self.canvas.compare(self.proxy, self.proxy_alpha)
+        )
+        self.before_btn.released.connect(self.canvas.compare)
+        view.addWidget(self.before_btn)
         self.zoom = QLabel("1.0×")
         self.canvas.zoom_changed.connect(lambda z: self.zoom.setText(f"{z:.1f}×"))
         view.addWidget(self.zoom)
@@ -196,10 +248,14 @@ class CutoutDialog(QDialog):
         layout.addLayout(left, 1)
 
         sidebar = QWidget()
-        sidebar.setFixedWidth(260)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setFixedWidth(278)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(sidebar)
         right = QVBoxLayout(sidebar)
         right.setContentsMargins(0, 0, 0, 0)
-        output = QGroupBox("背景与输出")
+        output = QGroupBox("效果与输出")
         form = self.effect_form = QFormLayout(output)
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.mode = QComboBox()
@@ -209,6 +265,7 @@ class CutoutDialog(QDialog):
             ("纯色背景", "solid"),
             ("背景虚化", "blur"),
             ("照片背景", "photo"),
+            ("局部调色", "local"),
             ("黑白蒙版", "mask"),
         ]:
             self.mode.addItem(label, mode)
@@ -233,6 +290,9 @@ class CutoutDialog(QDialog):
         ]:
             self.anchor.addItem(title, center)
         form.addRow("对齐", self.anchor)
+        self.local = LocalGradeControls(recipes)
+        self.local.changed.connect(self._request)
+        form.addRow(self.local)
         right.addWidget(output)
 
         edge = QGroupBox("边缘与裁剪")
@@ -261,7 +321,7 @@ class CutoutDialog(QDialog):
         help_label.setWordWrap(True)
         help_label.setStyleSheet("color: #abb7c4; padding: 4px;")
         right.addWidget(help_label)
-        layout.addWidget(sidebar)
+        layout.addWidget(scroll)
         root.addWidget(self.controls, 1)
 
         footer = QHBoxLayout()
@@ -352,6 +412,7 @@ class CutoutDialog(QDialog):
             blur=self.blur.value(),
             crop=self.crop.isChecked(),
             padding=self.padding.value(),
+            local=self.local.settings() if self.mode.currentData() == "local" else None,
         )
 
     def _message(self, text):
@@ -371,9 +432,9 @@ class CutoutDialog(QDialog):
         self.effect_form.setRowVisible(self.blur, mode == "blur")
         self.effect_form.setRowVisible(self.photo_btn, mode == "photo")
         self.effect_form.setRowVisible(self.anchor, mode == "photo")
-        self.clean.setEnabled(
-            mode in ("transparent", "solid", "photo") and self.feather.value() > 0
-        )
+        self.effect_form.setRowVisible(self.local, mode == "local")
+        self.clean.setVisible(mode in ("transparent", "solid", "photo"))
+        self.clean.setEnabled(self.feather.value() > 0)
         self.padding.setEnabled(self.crop.isChecked())
         self.apply_btn.setEnabled(False)
         self.save_btn.setEnabled(False)
@@ -385,7 +446,7 @@ class CutoutDialog(QDialog):
             self._start("preview")
 
     def _save(self):
-        tag = "mask" if self.mode.currentData() == "mask" else "cutout"
+        tag = {"mask": "mask", "local": "local"}.get(self.mode.currentData(), "cutout")
         name = self.source.with_name(f"{self.source.stem}_{tag}.png")
         path, _ = QFileDialog.getSaveFileName(
             self,
@@ -409,6 +470,7 @@ class CutoutDialog(QDialog):
                 self.strokes,
                 self._scale,
                 self.overlay.isChecked(),
+                source_alpha=self.proxy_alpha,
             )
             if self._backdrop and self._backdrop[:2] == (
                 self.photo,
@@ -422,7 +484,13 @@ class CutoutDialog(QDialog):
             self.stop_btn.setText("取消")
             self._message("正在处理原尺寸选区…")
             self.worker = _Render(
-                kind, self.image, self.mask, self._options(), self.strokes, path=path
+                kind,
+                self.image,
+                self.mask,
+                self._options(),
+                self.strokes,
+                path=path,
+                source_alpha=self.source_alpha,
             )
         self.worker.finished.connect(self._finished)
         self.worker.start()
@@ -461,6 +529,8 @@ class CutoutDialog(QDialog):
             self._message(
                 "虚线内为裁剪范围，重名自动编号"
                 if self.crop.isChecked()
+                else "局部调色将导出 PNG 副本，保留原图透明度"
+                if job.options.mode == "local"
                 else "仅导出副本，重名自动编号"
             )
 

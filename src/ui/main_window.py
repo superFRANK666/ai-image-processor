@@ -485,6 +485,7 @@ class MainWindow(QMainWindow):
         self.agi_panel.object_box_selected.connect(self._on_object_box_selected)
         self.agi_panel.object_path_selected.connect(self._on_object_path_selected)
         self.agi_panel.cutout_requested.connect(self.open_cutout)
+        self.agi_panel.local_grade_requested.connect(lambda: self.open_cutout(local=True))
         self.agi_panel.import_mask_requested.connect(self._import_mask)
         self.agi_panel.alpha_requested.connect(self._select_alpha)
         self.agi_panel.selection_cleared.connect(self._clear_selection)
@@ -1117,9 +1118,9 @@ class MainWindow(QMainWindow):
             camera.use_selection(self.current_image, mask)
         self.agi_panel.update_selection_preview(mask, preserve=True)
         self.agi_panel.set_selection_result(True)
-        self.statusbar.showMessage("已更新主体选区，可继续抠图或生成 3D", 4000)
+        self.statusbar.showMessage("已更新选区，可局部调色、抠图或生成 3D", 4000)
 
-    def open_cutout(self):
+    def open_cutout(self, *, local=False):
         from .cutout_dialog import CutoutDialog
 
         if not self._idle():
@@ -1131,6 +1132,9 @@ class MainWindow(QMainWindow):
         dialog = CutoutDialog(
             self.current_image, mask, self.current_file_path, self,
             preserve_mask=self.agi_panel.preserve_mask,
+            source_alpha=self.current_alpha,
+            local=local,
+            recipes=self.color_panel.recipes.store.load(),
         )
         if self._run_tool(dialog) and dialog.selection is not None:
             self._use_selection(dialog.selection)
@@ -1212,7 +1216,7 @@ class MainWindow(QMainWindow):
                 <li>一句话调色 - 自然语言智能调色</li>
                 <li>曲线与配方 - 保存效果，批量导出照片副本</li>
                 <li>图像特征检索 - 相似风格匹配</li>
-                <li>AGI 相机 - 主体抠图、换背景与 3D 演示动画</li>
+                <li>AGI 相机 - 主体抠图、局部调色、换背景与 3D 演示动画</li>
             </ul>
             <p>有本地模型时可使用语义检索和 AI 深度估计。</p>
             """,

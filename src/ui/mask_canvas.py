@@ -35,8 +35,13 @@ class MaskCanvas(QWidget):
         self._points = []
         self._drawing = None
         self._frame = None
+        self._before = None
         self._crop = None
         self.checker = checkerboard()
+
+    def compare(self, image=None, alpha=None):
+        self._before = display_image(image, alpha) if image is not None else None
+        self.update()
 
     def display(self, frame, crop):
         self._frame = display_image(frame)
@@ -139,8 +144,10 @@ class MaskCanvas(QWidget):
             painter.drawTiledPixmap(
                 target.toAlignedRect().intersected(self.rect()), self.checker
             )
-            if self._frame is not None:
-                painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            if self._before is not None:
+                painter.drawImage(target, self._before)
+            elif self._frame is not None:
                 painter.drawImage(target, self._frame)
             if self._crop:
                 x, y, w, h = self._crop

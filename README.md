@@ -12,7 +12,7 @@ AI Image Processor is a desktop application for local AI-powered image workflows
 
 The project is designed for local/offline usage after model download, with a PySide6 GUI and modular AI backends.
 
-[主体抠图与换背景](docs/CUTOUT.md) · [曲线、配方库与批量导出](docs/BATCH_EXPORT.md) · [性能实测与设备选择](docs/PERFORMANCE.md) · [桌面编辑器审查](docs/EDITOR_REVIEW.md)
+[主体抠图、局部调色与换背景](docs/CUTOUT.md) · [曲线、配方库与批量导出](docs/BATCH_EXPORT.md) · [性能实测与设备选择](docs/PERFORMANCE.md) · [桌面编辑器审查](docs/EDITOR_REVIEW.md)
 
 ## Key Features
 
@@ -29,6 +29,7 @@ The project is designed for local/offline usage after model download, with a PyS
 - Object selection with MobileSAM (point/box/path interactions)
 - Refine masks, export transparent PNGs, blur or replace the background, and reuse a corrected selection in 3D
 - Import full-size grayscale masks or reuse an existing alpha channel without running segmentation
+- Give subjects and backgrounds independent looks, swap recipes and compare against the original before exporting
 - Chinese-path-safe image I/O utilities
 - Lazy/asynchronous model loading to reduce UI startup blocking
 

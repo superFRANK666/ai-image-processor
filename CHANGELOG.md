@@ -1,5 +1,6 @@
 ## Unreleased
 
+- Grade the subject and background independently with two synchronized strip renderers, adjustable strengths and hold-to-compare preview.
 - Jump between grading steps, recover saved adjustments and replay evicted frames from the original under a fixed cache budget.
 - Preserve alpha during editing and compare both sides against the same checkerboard.
 - Import same-size grayscale or alpha masks, preserve soft edges and reuse them in 3D without loading MobileSAM.
