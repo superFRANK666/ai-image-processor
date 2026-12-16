@@ -10,6 +10,7 @@ import cv2
 import math
 import logging
 from functools import cached_property
+from ..core.config import MODELS_DIR
 from ..core.runtime import limited_image, low_memory, torch_device
 
 logger = logging.getLogger(__name__)
@@ -104,7 +105,7 @@ class ObjectSegmenter:
         if not HAS_MOBILE_SAM:
             return
 
-        model_path = Path(__file__).parent.parent.parent / "models" / "mobile-sam" / "mobile_sam.pt"
+        model_path = MODELS_DIR / "mobile-sam" / "mobile_sam.pt"
         if model_path.exists():
             try:
                 print(f"加载MobileSAM模型: {model_path}")
@@ -123,7 +124,7 @@ class ObjectSegmenter:
                 print(f"加载MobileSAM失败: {e}")
         else:
             print("提示: 未找到MobileSAM模型")
-            print("  如需选择物体功能，请运行: python scripts/download_all_models.py")
+            print("  如需安装 MobileSAM，请运行 python -m src.models --only mobile-sam")
 
     def set_image(self, image: np.ndarray):
         """
@@ -470,7 +471,7 @@ class DepthEstimator:
 
     def _load_model(self):
         """加载深度估计模型"""
-        path = Path(self.model_path) if self.model_path else Path(__file__).resolve().parents[2] / "models" / "depth-anything-small"
+        path = Path(self.model_path) if self.model_path else MODELS_DIR / "depth-anything-small"
         if path.is_file() and ort is not None:
             try:
                 providers = ["CPUExecutionProvider"]

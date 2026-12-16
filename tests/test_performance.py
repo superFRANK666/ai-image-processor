@@ -76,24 +76,35 @@ def unreliable_server():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            start = int(self.headers.get("Range", "bytes=0-")[6:-1])
+            header = self.headers.get("Range")
+            first, last = (header or "bytes=0-")[6:].split("-")
+            start = int(first)
+            stop = int(last) + 1 if last else len(payload)
             requests.append(start)
             if self.path == "/resume" and len(requests) == 1:
                 self.send_error(503)
                 return
-            if self.path == "/ignore":
+            if self.path == "/reject" and header:
+                self.send_error(416)
+                return
+            if self.path in ("/ignore", "/ignore-short"):
                 start = 0
-            self.send_response(206 if start else 200)
-            if start:
+                stop = len(payload)
+                header = None
+            self.send_response(206 if header else 200)
+            if header:
+                announced = start + 1 if self.path == "/wrong-offset" else start
                 self.send_header(
-                    "Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}"
+                    "Content-Range", f"bytes {announced}-{stop - 1}/{len(payload)}"
                 )
-            self.send_header("Content-Length", str(len(payload) - start))
+            self.send_header("Content-Length", str(stop - start))
             self.end_headers()
-            if self.path == "/resume" and len(requests) == 2:
+            if self.path == "/ignore-short":
+                self.wfile.write(payload[:128])
+            elif self.path == "/resume" and len(requests) == 2:
                 self.wfile.write(payload[:131072])
             else:
-                self.wfile.write(payload[start:])
+                self.wfile.write(payload[start:stop])
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
@@ -127,6 +138,72 @@ def test_weak_network(unreliable_server, tmp_path, endpoint):
     assert path.read_bytes() == payload and not part.exists()
     download(host + "/" + endpoint, path, len(payload), digest, delay=0)
     assert requests == ([0, 0, 131072] if endpoint == "resume" else [55])
+
+
+def test_concurrent_model_installers_share_one_transfer(unreliable_server, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    host, payload, requests = unreliable_server
+    path = tmp_path / "model.pt"
+    digest = hashlib.sha256(payload).hexdigest()
+
+    def install(_):
+        download(host + "/resume", path, len(payload), digest, delay=0)
+        return path.read_bytes()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert list(pool.map(install, range(8))) == [payload] * 8
+    assert requests == [0, 0, 131072]
+    assert not (tmp_path / "model.pt.part").exists()
+
+
+def test_bounded_ranges_resume_previous_installer_cache(
+    unreliable_server, tmp_path, monkeypatch
+):
+    host, payload, requests = unreliable_server
+    monkeypatch.setattr("src.utils.model_download.RANGE_SIZE", 32768)
+    digest = hashlib.sha256(payload).hexdigest()
+    part = tmp_path / f"cache.{digest}.incomplete"
+    part.write_bytes(payload[:531])
+    path = tmp_path / "model.safetensors"
+    download(host + "/ok", path, len(payload), digest, cache=tmp_path, attempts=1)
+    assert path.read_bytes() == payload
+    assert part.read_bytes() == payload[:531]
+    assert requests == list(range(531, len(payload), 32768))
+
+
+def test_incorrect_range_does_not_erase_partial_bytes(unreliable_server, tmp_path):
+    host, payload, requests = unreliable_server
+    part = tmp_path / "model.pt.part"
+    part.write_bytes(payload[:789])
+    path = tmp_path / "model.pt"
+    with pytest.raises(ConnectionError, match="范围"):
+        download(
+            host + "/wrong-offset",
+            path,
+            len(payload),
+            hashlib.sha256(payload).hexdigest(),
+            attempts=2,
+            delay=0,
+        )
+    assert not path.exists() and part.read_bytes() == payload[:789]
+    assert requests == [789, 789]
+
+
+def test_range_refused_or_ignored_then_disconnected(unreliable_server, tmp_path):
+    host, payload, requests = unreliable_server
+    path = tmp_path / "weights"
+    part = tmp_path / "weights.part"
+    part.write_bytes(payload[:1200])
+    args = path, len(payload), hashlib.sha256(payload).hexdigest()
+    with pytest.raises(ConnectionError):
+        download(host + "/ignore-short", *args, attempts=1, delay=0)
+    assert part.read_bytes() == payload[:1200]
+    progress = Mock()
+    download(host + "/reject", *args, attempts=2, delay=0, progress=progress)
+    assert path.read_bytes() == payload and not part.exists()
+    assert requests == [1200, 1200, 0]
+    assert progress.call_args.args[1] > 1200
 
 
 def test_reduced_features_keep_original_geometry(monkeypatch):

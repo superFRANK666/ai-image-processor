@@ -8,6 +8,7 @@ from ..core.runtime import torch_device
 import torch
 from typing import Dict, Any, Optional
 from pathlib import Path
+from ..core.config import MODELS_DIR
 
 
 class LocalLLMColorAnalyzer:
@@ -92,7 +93,7 @@ class LocalLLMColorAnalyzer:
             # Prefer the installer's local snapshot. Opening the editor must not
             # start a multi-gigabyte download on a metered connection.
             path = Path(self.model_name).expanduser()
-            installed = Path(__file__).resolve().parents[2] / "models" / path.name
+            installed = MODELS_DIR / path.name
             if path.is_dir():
                 self.model_name = str(path)
             elif not path.is_absolute() and (installed / "config.json").is_file():

@@ -1,5 +1,6 @@
 """Shared preset choices and user-controlled recipe files."""
 
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QIODevice, QSaveFile, QStandardPaths, Signal
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..ai import ColorGradingParams
-from ..core.config import COLOR_PRESETS
+from ..core.config import COLOR_PRESETS, DATA_DIR
 from ..core.recipes import RecipeStore, encode_recipe, read_recipe, validate_params
 from .ui_utils import WheelBlocker
 
@@ -39,8 +40,12 @@ class RecipeBar(QWidget):
     def __init__(self, get_params, store=None):
         super().__init__()
         self.get_params = get_params
-        root = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
-        self.store = store or RecipeStore(Path(root) / "recipes")
+        root = (
+            DATA_DIR
+            if os.environ.get("AIP_HOME", "").strip()
+            else Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))
+        )
+        self.store = store or RecipeStore(root / "recipes")
         self.combo = QComboBox()
         self.combo.setAccessibleName("选择配方")
         self.combo.setMinimumContentsLength(7)

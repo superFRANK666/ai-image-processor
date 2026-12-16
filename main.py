@@ -7,14 +7,6 @@ import argparse
 import logging
 import os
 import sys
-from pathlib import Path
-
-
-PROJECT_ROOT = Path(__file__).parent.resolve()
-
-# 确保当前工作目录是项目根目录，保证相对路径与资源路径稳定。
-if os.getcwd() != str(PROJECT_ROOT):
-    os.chdir(str(PROJECT_ROOT))
 
 
 logging.basicConfig(

@@ -393,6 +393,8 @@ class MainWindow(QMainWindow):
 
         # 帮助菜单
         help_menu = menubar.addMenu("帮助(&H)")
+        self.model_status_action = help_menu.addAction("离线模型与设备…")
+        self.model_status_action.triggered.connect(lambda: self.check_models())
 
         about_action = QAction("关于", self)
         about_action.triggered.connect(self.show_about)
@@ -549,7 +551,7 @@ class MainWindow(QMainWindow):
             return dialog.exec()
         finally:
             # Application shutdown can unwind a nested event loop directly.
-            if dialog.worker is not None:
+            if getattr(dialog, "worker", None) is not None:
                 dialog.worker.requestInterruption()
                 dialog.worker.wait()
             self._tool_dialog = None
@@ -749,7 +751,7 @@ class MainWindow(QMainWindow):
         if self.thread:
             self.thread.requestInterruption()
             self.cancel_btn.setEnabled(False)
-            self.statusbar.showMessage("将在当前图片处理完毕后停止…")
+            self.statusbar.showMessage("将在当前处理步骤结束后停止…")
 
     def _start(self, func, callback, kind, total=0):
         if not self._idle():
@@ -786,8 +788,11 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
         if worker.cancelled:
-            self.library_panel.refresh()
-            self.statusbar.showMessage("任务已取消，已处理的图片仍保留在图库中", 5000)
+            if worker.kind in ("导入图片", "重建索引"):
+                self.library_panel.refresh()
+                self.statusbar.showMessage("任务已取消，已处理的图片仍保留在图库中", 5000)
+            else:
+                self.statusbar.showMessage("任务已取消", 3000)
             return
         if worker.kind == "调色" and self.color_panel._debounce_timer.isActive():
             self.color_panel._debounce_timer.stop()
@@ -1202,6 +1207,27 @@ class MainWindow(QMainWindow):
             ),
             done,
             "多视角重建",
+        )
+
+    def check_models(self, *, probe=False):
+        from ..core.model_status import MODELS, report
+        from .model_status_dialog import ModelStatusDialog
+
+        def inspect():
+            worker = QThread.currentThread()
+            return report(
+                probe_camera=probe,
+                cancelled=worker.isInterruptionRequested,
+                progress=worker.progress.emit,
+            )
+
+        def present(result):
+            if self._run_tool(ModelStatusDialog(result, self)):
+                self.check_models(probe=True)
+
+        self._start(
+            inspect, present, "实测相机模型" if probe else "检查本地模型",
+            len(MODELS) + (2 if probe else 0),
         )
 
     def show_about(self):

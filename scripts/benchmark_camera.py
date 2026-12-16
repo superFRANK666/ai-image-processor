@@ -13,13 +13,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def scene():
-    image = np.full((480, 640, 3), (180, 150, 100), np.uint8)
-    image[250:] = (92, 120, 86)
-    cv2.ellipse(image, (325, 362), (140, 20), 0, 0, 360, (53, 70, 43), -1)
-    cv2.circle(image, (300, 240), 116, (39, 69, 226), -1)
-    cv2.circle(image, (256, 196), 23, (130, 145, 252), -1)
-    return image
+from src.core.camera_probe import scene
 
 
 def measure(fn, runs):
@@ -45,6 +39,7 @@ def main():
         parser.error("--runs must be positive")
 
     import torch
+
     from src.ai.agi_camera import AGICamera
 
     if args.threads:

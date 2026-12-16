@@ -10,6 +10,7 @@
 import numpy as np
 from typing import List, Dict, Any, Optional, Tuple
 from pathlib import Path
+from ..core.config import MODELS_DIR
 import json
 import hashlib
 from dataclasses import dataclass, field
@@ -241,10 +242,9 @@ class ImageFeatureExtractor:
 
         # 检查本地模型路径
         if local_model_path is None:
-            project_dir = Path(__file__).parent.parent.parent
             # 优先使用多语言模型
-            multilingual_path = project_dir / "models" / "clip-ViT-B-32-multilingual-v1"
-            english_path = project_dir / "models" / "clip-ViT-B-32"
+            multilingual_path = MODELS_DIR / "clip-ViT-B-32-multilingual-v1"
+            english_path = MODELS_DIR / "clip-ViT-B-32"
 
             if multilingual_path.exists():
                 self.local_model_path = str(multilingual_path)
@@ -270,8 +270,7 @@ class ImageFeatureExtractor:
 
         # 多语言模型只包含文本编码器，图片使用配套 CLIP 视觉编码器。
         # 加载本地目录或已有缓存，下载交给安装脚本，不修改进程级离线设置。
-        base = Path(__file__).resolve().parents[2] / "models"
-        visual = base / "clip-ViT-B-32"
+        visual = MODELS_DIR / "clip-ViT-B-32"
         text = self.local_model_path or MULTILINGUAL_CLIP_MODELS.get(self.model_name)
         try:
             def load(path):

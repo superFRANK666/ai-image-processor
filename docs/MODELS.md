@@ -1,0 +1,55 @@
+# 离线模型与设备自检
+
+打开 **帮助 → 离线模型与设备**。程序在后台核对本机文件并显示首选设备。选中一行可查看缺失的文件和依赖，或复制该模型的安装命令。复制命令不会启动下载。需要定位权重时点击「打开目录」。
+
+**实测相机模型** 会重新检查权重，再各自加载 MobileSAM 和 Depth Anything，对内置的 640 × 480 合成图推理。计时包括导入和加载。测试不读取当前照片，不改动编辑历史、选区或正在使用的相机缓存。可以取消检查，已开始的单次推理会先运行完。
+
+## 从命令行使用
+
+在运行编辑器的 Python 环境中执行。安装软件包后可用 `ai-image-models` 替代 `python -m src.models`。
+
+| 目的 | 命令 |
+| --- | --- |
+| 查看所有模型状态 | `python -m src.models` |
+| 检查相机文件，输出 JSON | `python -m src.models --status --camera --json` |
+| 核对中文搜图文件 | `python -m src.models --status --only clip multilingual` |
+| 实测相机，报告设备、耗时、选区交并比和深度范围 | `python -m src.models --probe-camera --json` |
+| 安装或续传相机权重 | `python -m src.models --camera` |
+| 安装或续传搜图和调色编码器 | `python -m src.models --only clip multilingual minilm` |
+| 安装以上五个标准模型 | `python -m src.models --all` |
+
+`--status` 或 `--json` 会禁止下载。默认状态报告只提供清单，缺少可选模型也返回 0。指定 `--only`、`--camera` 或 `--all` 检查时，文件不完整或与标准版不符会返回 1。文件检查会列出未找到的 Python 包，实际加载仍可能受驱动或依赖版本影响。JSON 包含本机路径，分享前可先移除路径信息。
+
+实测只运行通过校验的标准相机模型。两项都在首选设备推理成功才返回 0。跳过、失败或换用 CPU 会返回 1，并在报告中给出原因。设备按 CUDA、Apple MPS、CPU 的顺序选择。若需 CPU 基准，可在启动进程前设置 `AIP_DEVICE=cpu`，另设 `AIP_LOW_MEMORY=1` 可测试低内存模式。单张合成图只用于检查调用链。
+
+## 选择与恢复
+
+| 标识 | 用途 | 约占空间 |
+| --- | --- | ---: |
+| `mobile-sam` | 抠图和主体分割，也可使用手绘与 GrabCut | 39 MiB |
+| `depth-anything-small` | 单图深度推理 | 95 MiB |
+| `clip` | 图像特征及英文文本特征 | 579 MiB |
+| `multilingual` | 多语言文本特征，中文搜图需同时安装 `clip` | 518 MiB |
+| `minilm` | 调色风格的语义匹配，缺少时沿用规则 | 476 MiB |
+
+相机清单位于 [model_download.py](../src/utils/model_download.py)，三个编码器的 32 个文件记录在 [encoder_files.json](../src/utils/encoder_files.json)。清单固定仓库版本、文件大小和 SHA-256。可选的 `qwen` 与 `sam2` 使用 Hugging Face Hub 的快照下载，状态页只检查配置和权重是否存在。Qwen 需要单独启用本地配置。当前相机使用 MobileSAM，尚未接入 SAM 2。
+
+安装前请备份同名的自定义权重。安装器只在完整文件通过校验后替换目标。中断后再次运行同一条命令即可。大于 128 MiB 的文件会请求最多 32 MiB 的分段。服务器不支持断点时可能重新传输已接收的部分。安装器保留有效的 `.part` 进度，也会尝试复用旧版安装器中摘要相同的未完成文件。多个进程写同一文件时会排队，等待超时可稍后重试。目录中的隐藏锁文件可保留，进程结束时系统释放文件锁。
+
+安装后重启应用。先前使用传统特征建库，或只装了多语言文本模型时，请从图库重建索引。文件检查只覆盖下方模型目录，外部 Hub 缓存中的副本可能仍可被部分加载器使用。
+
+## 数据位置
+
+源码和可编辑安装默认沿用项目目录。安装 wheel 时，应用工作目录随系统选择。
+
+| 系统 | 默认工作目录 |
+| --- | --- |
+| macOS | `~/Library/Application Support/ai-image-processor` |
+| Windows | `%LOCALAPPDATA%\ai-image-processor` |
+| Linux | `$XDG_DATA_HOME/ai-image-processor`，未指定绝对路径时使用 `~/.local/share/ai-image-processor` |
+
+工作目录下的 `models/` 存放模型，`data/image_index/` 存放图库索引，`llm_config.json` 为可选配置。配置中已存在的相对模型目录和卸载缓存目录按配置文件所在目录解析。编辑器启动时保留调用方的当前目录。
+
+- 启动前设置 `AIP_HOME` 可覆盖工作目录，配方随之存入 `data/recipes/`。未设置时仍使用 Qt 应用数据目录下的 `recipes/`。
+- `AIP_MODELS_DIR` 直接指定权重根目录，优先于 `AIP_HOME` 下的 `models/`。请为编辑器和安装命令使用相同的环境变量。
+- 切换位置不会移动或删除旧文件。若旧版 wheel 的文件留在软件包目录，可把变量指向旧位置或自行复制到可写目录。

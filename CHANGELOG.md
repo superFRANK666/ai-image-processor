@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Inspect local model files and run camera inference on a synthetic scene from the desktop or `ai-image-models`.
+- Pin the three retrieval and text encoders, resume interrupted transfers and serialize concurrent installers.
+- Support read-only package installations, per-user library storage and custom model directories.
 - Grade the subject and background independently with two synchronized strip renderers, adjustable strengths and hold-to-compare preview.
 - Jump between grading steps, recover saved adjustments and replay evicted frames from the original under a fixed cache budget.
 - Preserve alpha during editing and compare both sides against the same checkerboard.

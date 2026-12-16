@@ -3,10 +3,12 @@
 """
 from pathlib import Path
 
+from .locations import locations
+
 # 项目根目录
-PROJECT_ROOT = Path(__file__).parent.parent.parent
-DATA_DIR = PROJECT_ROOT / "data"
-MODELS_DIR = PROJECT_ROOT / "models"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+APP_HOME, MODELS_DIR = locations(PROJECT_ROOT)
+DATA_DIR = APP_HOME / "data"
 RESOURCES_DIR = PROJECT_ROOT / "resources"
 
 # 图像索引数据库路径

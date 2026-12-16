@@ -29,7 +29,7 @@ def inputs(sample):
         if image is None or image.shape[:2] != (427, 640):
             raise RuntimeError("Expected the 640 x 427 scikit-learn flower sample")
         return image, (162, 78, 451, 365)
-    from scripts.benchmark_camera import scene
+    from src.core.camera_probe import scene
 
     return scene(), (178, 115, 424, 366)
 

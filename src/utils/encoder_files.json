@@ -1,0 +1,148 @@
+{
+  "clip": {
+    "repo": "sentence-transformers/clip-ViT-B-32",
+    "revision": "327ab6726d33c0e22f920c83f2ff9e4bd38ca37f",
+    "files": {
+      "0_CLIPModel/config.json": [
+        4025,
+        "f77ab2f54a03090c5dcac397670c254c39cd7a311611cafb5a79de3b07cd13ff"
+      ],
+      "0_CLIPModel/merges.txt": [
+        524619,
+        "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"
+      ],
+      "0_CLIPModel/model.safetensors": [
+        605157884,
+        "99d28a652e6ec46629ab7047a0ac82c69b1fe11e0ce672c43af65d3a9a3fc05d"
+      ],
+      "0_CLIPModel/preprocessor_config.json": [
+        316,
+        "910e70b3956ac9879ebc90b22fb3bc8a75b6a0677814500101a4c072bd7857bd"
+      ],
+      "0_CLIPModel/special_tokens_map.json": [
+        389,
+        "f8c0d6c39aee3f8431078ef6646567b0aba7f2246e9c54b8b99d55c22b707cbf"
+      ],
+      "0_CLIPModel/tokenizer_config.json": [
+        604,
+        "3edc310a85caaac28f2bfbd70be572f8b52c1b8661a4f92c25d8810ef29a3224"
+      ],
+      "0_CLIPModel/vocab.json": [
+        961143,
+        "3f0c4f7d2086b61b38487075278ea9ed04edb53a03cbb045b86c27190fa8fb69"
+      ],
+      "config_sentence_transformers.json": [
+        116,
+        "7ce74d59a1f531a538d4daf3df7058d4a6ab724768da0929a38deabe90fabd3b"
+      ],
+      "modules.json": [
+        122,
+        "c05ee467d00d460b77a264597d9af76121e3e87300ae0777f3c8fdb9babaaa79"
+      ]
+    }
+  },
+  "multilingual": {
+    "repo": "sentence-transformers/clip-ViT-B-32-multilingual-v1",
+    "revision": "58edf8cada9e398793dca955574a48cbb7f18be2",
+    "files": {
+      "1_Pooling/config.json": [
+        190,
+        "a37f83ada23e7887be6b88f4998927dbeac0038af301553c7cd5461413bf1a56"
+      ],
+      "2_Dense/config.json": [
+        115,
+        "48f4dfaf605a6c2869cd200970e54911c6c15053781d2bdcf3e81e89e77662ed"
+      ],
+      "2_Dense/model.safetensors": [
+        1572984,
+        "d12568dc7300970a4d3dbb49068ad16cd89b99840b74b026f8e48071e9414f74"
+      ],
+      "config.json": [
+        572,
+        "edc12f518bfc445dedfe8a7c58374ea659525e0b6e67814686bd6cd57f90f8b3"
+      ],
+      "config_sentence_transformers.json": [
+        122,
+        "b8c64b5cece00d8424b4896ea75b512b6008576088497609dfeb6bd63e6d36b8"
+      ],
+      "model.safetensors": [
+        538947416,
+        "7b968c09938603158413ea2c91af82e82158ebb6db901a6cf97c28ce7d7ebc6d"
+      ],
+      "modules.json": [
+        341,
+        "f83ea5d68ac85ec15f650b350f0dc37b03d63abd60442f518e14c06f479beee6"
+      ],
+      "sentence_bert_config.json": [
+        53,
+        "70f4448f31320443fe3557cacea5abf2dcc4915dda8c80646bec9f3bb0aa5a1f"
+      ],
+      "special_tokens_map.json": [
+        112,
+        "303df45a03609e4ead04bc3dc1536d0ab19b5358db685b6f3da123d05ec200e3"
+      ],
+      "tokenizer.json": [
+        1961847,
+        "5b4e1a8171c81dfd666ae40265b9530c6e0b3d53923fe8ac493dcc84229adf81"
+      ],
+      "tokenizer_config.json": [
+        371,
+        "8f66d0ad85be46afc77e0bbf48312cff326ddb9e7290926df96a8228d69a814e"
+      ],
+      "vocab.txt": [
+        995526,
+        "fe0fda7c425b48c516fc8f160d594c8022a0808447475c1a7c6d6479763f310c"
+      ]
+    }
+  },
+  "minilm": {
+    "repo": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    "revision": "e8f8c211226b894fcb81acc59f3b34ba3efd5f42",
+    "files": {
+      "1_Pooling/config.json": [
+        190,
+        "4be450dde3b0273bb9787637cfbd28fe04a7ba6ab9d36ac48e92b11e350ffc23"
+      ],
+      "config.json": [
+        645,
+        "6300193cb75e01cf80c96decef7187dfb33094d97cc1490b7ead6ff134476e4e"
+      ],
+      "config_sentence_transformers.json": [
+        122,
+        "b8c64b5cece00d8424b4896ea75b512b6008576088497609dfeb6bd63e6d36b8"
+      ],
+      "model.safetensors": [
+        470641600,
+        "eaa086f0ffee582aeb45b36e34cdd1fe2d6de2bef61f8a559a1bbc9bd955917b"
+      ],
+      "modules.json": [
+        229,
+        "8f4b264b80206c830bebbdcae377e137925650a433b689343a63bdc9b3145460"
+      ],
+      "sentence_bert_config.json": [
+        53,
+        "70f4448f31320443fe3557cacea5abf2dcc4915dda8c80646bec9f3bb0aa5a1f"
+      ],
+      "sentencepiece.bpe.model": [
+        5069051,
+        "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865"
+      ],
+      "special_tokens_map.json": [
+        239,
+        "378eb3bf733eb16e65792d7e3fda5b8a4631387ca04d2015199c4d4f22ae554d"
+      ],
+      "tokenizer.json": [
+        9081518,
+        "2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8"
+      ],
+      "tokenizer_config.json": [
+        526,
+        "5036ea374ffedd706e3bef33e2e0d6953cb868ef8a490e76e32ba0faa37a6b9b"
+      ],
+      "unigram.json": [
+        14763234,
+        "71b44701d7efd054205115acfa6ef126c5d2f84bd3affe0c59e48163674d19a6"
+      ]
+    }
+  }
+}

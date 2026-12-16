@@ -5,21 +5,21 @@ import json
 from pathlib import Path
 from typing import Dict, Any, Optional
 
+from .config import APP_HOME
+
 
 def load_llm_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     """
     加载本地大模型配置
 
     Args:
-        config_path: 配置文件路径，默认为项目根目录的llm_config.json
+        config_path: 配置文件路径，默认为应用数据目录中的 llm_config.json
 
     Returns:
         配置字典，包含 enabled, model_name, device, quantization, max_memory 等字段
     """
     if config_path is None:
-        # 默认路径
-        project_root = Path(__file__).parent.parent.parent
-        config_path = project_root / "llm_config.json"
+        config_path = APP_HOME / "llm_config.json"
     else:
         config_path = Path(config_path)
 
@@ -45,10 +45,16 @@ def load_llm_config(config_path: Optional[str] = None) -> Dict[str, Any]:
             return {"enabled": False}
 
         model_name = config.get("model_name", "Qwen/Qwen2.5-1.5B-Instruct")
+        path = Path(model_name).expanduser()
+        local_path = config_path.parent / path
+        if local_path.is_dir():
+            model_name = str(local_path.resolve())
         device = config.get("device", "auto")
         quantization = config.get("quantization", {})
         max_memory = config.get("max_memory", None)
         offload_folder = config.get("offload_folder", None)
+        if offload_folder:
+            offload_folder = str((config_path.parent / Path(offload_folder).expanduser()).resolve())
 
         info_parts = [f"model={model_name}", f"device={device}"]
         if quantization.get("enabled"):

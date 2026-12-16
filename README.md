@@ -12,7 +12,7 @@ AI Image Processor is a desktop application for local AI-powered image workflows
 
 The project is designed for local/offline usage after model download, with a PySide6 GUI and modular AI backends.
 
-[主体抠图、局部调色与换背景](docs/CUTOUT.md) · [曲线、配方库与批量导出](docs/BATCH_EXPORT.md) · [性能实测与设备选择](docs/PERFORMANCE.md) · [桌面编辑器审查](docs/EDITOR_REVIEW.md)
+[主体抠图、局部调色与换背景](docs/CUTOUT.md) · [曲线、配方库与批量导出](docs/BATCH_EXPORT.md) · [离线模型与设备自检](docs/MODELS.md) · [性能实测与设备选择](docs/PERFORMANCE.md) · [桌面编辑器审查](docs/EDITOR_REVIEW.md)
 
 ## Key Features
 
@@ -91,13 +91,20 @@ pip install -r requirements.txt
 Optional GPU ONNX runtime:
 - Replace `onnxruntime` with `onnxruntime-gpu` in your environment.
 
-### 3. Download models
+### 3. Check and install models
+
+Open **帮助 → 离线模型与设备** to check local files, copy an installation command, or run the camera models on a synthetic image. To do the same from a terminal, choose the commands you need. Back up custom weights before installing. A verified download replaces a mismatched file.
 
 ```bash
-python scripts/download_all_models.py
+python -m src.models --status
+python -m src.models --camera
+python -m src.models --probe-camera --json
+python -m src.models --only clip multilingual minilm
 ```
 
-To install only the pinned Depth Anything and MobileSAM weights, run `python scripts/download_all_models.py --camera`. Back up custom weights in the same folders first. A verified download replaces mismatched files. For Qwen, use `--only qwen` and enable the local configuration. Model loaders use local files or cached snapshots.
+Use `python -m src.models --all` for the five standard models. The original checkout installer `python scripts/download_all_models.py` is also supported. Downloads resume from partial files. For Qwen, use `--only qwen` and enable the local configuration.
+
+Source and editable installs keep the existing project directories. Wheel installs use per-user storage. Set `AIP_HOME` to change the workspace or `AIP_MODELS_DIR` to share weights across installations. See the [offline diagnostic guide](docs/MODELS.md) for paths, verification levels and exit codes.
 
 Model weights are intentionally not tracked in Git. The retrieval backend loads cached or local CLIP encoders only. After upgrading from a text-only CLIP installation, rerun the download script and rebuild the library index once. Without ChromaDB the library is temporary.
 
@@ -157,7 +164,7 @@ python main.py --check-deps
 ## Build / Packaging Notes
 
 - Python packaging metadata is defined in `pyproject.toml`.
-- The console entry point is `ai-image-processor = main:main`.
+- Installed commands include `ai-image-processor`, `ai-image-models` and `ai-image-batch`.
 - For GitHub publication, do not commit:
   - virtual environments
   - model files under `models/`

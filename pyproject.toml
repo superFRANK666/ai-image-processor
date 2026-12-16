@@ -4,7 +4,8 @@ version = "1.0.0"
 description = "AI全模态影像处理软件 - 一句话调色、图像检索、3D生成"
 readme = "README.md"
 requires-python = ">=3.9"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     {name = "AI Image Processor Team"}
 ]
@@ -12,7 +13,6 @@ keywords = ["image-processing", "ai", "color-grading", "3d", "deep-learning"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: End Users/Desktop",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
@@ -65,9 +65,10 @@ dev = [
 [project.scripts]
 ai-image-processor = "main:main"
 ai-image-batch = "src.batch:main"
+ai-image-models = "src.models:main"
 
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
@@ -79,6 +80,7 @@ include = ["src", "src.*"]
 
 [tool.setuptools.package-data]
 "src.ui" = ["icons/*.svg"]
+"src.utils" = ["encoder_files.json"]
 
 [tool.black]
 line-length = 100

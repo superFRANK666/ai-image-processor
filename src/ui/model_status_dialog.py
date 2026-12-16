@@ -1,0 +1,137 @@
+"""A read-only report for the model files, runtime and optional camera probe."""
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+
+from ..core.model_status import LABELS
+from ..utils.model_download import FILES
+
+PROBE_LABELS = {"failed": "失败", "skipped": "已跳过", "fallback": "已回退"}
+
+
+class ModelStatusDialog(QDialog):
+    def __init__(self, result, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("离线模型与设备")
+        self.resize(790, 562)
+        self.rows = result["models"]
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(10)
+        runtime = result["torch_version"]
+        device = result["preferred_device"].upper()
+        label = f"Torch {runtime}" if runtime else "Torch 不可用"
+        mode = "低内存模式" if result["low_memory"] else "标准模式"
+        title = QLabel(f"首选设备  {device}    ·    {label}    ·    {mode}")
+        title.setStyleSheet("color: #77d5ff; font-size: 15px; font-weight: 600;")
+        root.addWidget(title)
+        hint = QLabel(
+            "文件检查只读取下方目录。实测使用合成图，耗时包含加载。缺少权重时仍可使用手绘选区、GrabCut 和基础调色。"
+        )
+        hint.setWordWrap(True)
+        root.addWidget(hint)
+        path = QHBoxLayout()
+        path.addWidget(QLabel("模型目录"))
+        self.folder = QLineEdit(result["models_dir"])
+        self.folder.setReadOnly(True)
+        self.folder.setCursorPosition(0)
+        self.folder.setToolTip(self.folder.text())
+        path.addWidget(self.folder, 1)
+        self.open_btn = QPushButton("打开目录")
+        self.open_btn.setEnabled(Path(self.folder.text()).is_dir())
+        self.open_btn.clicked.connect(self._open)
+        path.addWidget(self.open_btn)
+        root.addLayout(path)
+        self.table = QTableWidget(len(self.rows), 4)
+        self.table.setAccessibleName("本地模型与推理状态")
+        self.table.setHorizontalHeaderLabels(["模型", "用途", "文件检查", "实际推理"])
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(34)
+        self.table.setShowGrid(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setStyleSheet("""
+            QTableWidget { background: #1a1e24; color: #e0e6ee; border: 1px solid #414854;
+                           selection-background-color: #1f567b; selection-color: white; }
+            QHeaderView::section { background: #303640; color: #ced8e5; padding: 7px;
+                                   border: 0; font-weight: 600; }
+            QTableWidget::item { padding: 4px; }
+        """)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        for index, row in enumerate(self.rows):
+            trial = row.get("probe")
+            state = "未实测" if row["key"] in FILES else "—"
+            if trial:
+                state = PROBE_LABELS.get(trial["state"], trial["detail"])
+            values = [row["name"], row["purpose"], LABELS[row["state"]], state]
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.table.setItem(index, col, item)
+        root.addWidget(self.table, 1)
+        self.details = QLabel()
+        self.details.setTextFormat(Qt.PlainText)
+        self.details.setWordWrap(True)
+        self.details.setMinimumHeight(46)
+        self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        root.addWidget(self.details)
+        actions = QHBoxLayout()
+        self.copy_btn = QPushButton("复制所选模型的安装命令")
+        self.copy_btn.clicked.connect(self._copy)
+        actions.addWidget(self.copy_btn)
+        actions.addStretch()
+        self.test_btn = QPushButton("实测相机模型")
+        self.test_btn.setToolTip("只实测校验通过的相机权重，使用内置合成图，全程离线")
+        self.test_btn.setEnabled(
+            any(row["key"] in FILES and row["state"] == "verified" for row in self.rows)
+        )
+        self.test_btn.setProperty("primary", True)
+        self.test_btn.clicked.connect(self.accept)
+        actions.addWidget(self.test_btn)
+        close = QPushButton("关闭")
+        close.clicked.connect(self.reject)
+        actions.addWidget(close)
+        root.addLayout(actions)
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+        self.table.currentCellChanged.connect(self._describe)
+        self.table.setCurrentCell(0, 0)
+
+    def _describe(self):
+        row = self.rows[self.table.currentRow()]
+        detail = row["detail"]
+        if row["missing_packages"]:
+            detail += "。缺少依赖 " + ", ".join(row["missing_packages"])
+        if "probe" in row:
+            detail += "\n实测  " + row["probe"]["detail"]
+        self.details.setText(detail)
+        self.copy_btn.setText("复制所选模型的安装命令")
+        keys = "clip multilingual" if row["key"] == "multilingual" else row["key"]
+        self.command = f"python -m src.models --only {keys}"
+        self.copy_btn.setToolTip(self.command)
+
+    def _copy(self):
+        QApplication.clipboard().setText(self.command)
+        self.copy_btn.setText("已复制，尚未下载")
+
+    def _open(self):
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(self.folder.text())):
+            self.details.setText("无法打开模型目录，请检查访问权限。")
