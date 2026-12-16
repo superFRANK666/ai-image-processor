@@ -18,7 +18,8 @@ The project is designed for local/offline usage after model download, with a PyS
 
 - Drag-and-drop opening, fit-to-window preview and a draggable comparison divider
 - Keep 8-bit transparency across grading, comparison, undo and PNG, WebP or TIFF saves
-- Bounded undo and redo history, plus validated JSON grading settings shared through the clipboard
+- Jump through grading history, recover saved edits and replay large frames within a bounded undo cache
+- Copy and paste validated JSON grading settings
 - Cancellable batch import and index rebuild, with background thumbnail decoding
 - Luminance and RGB histograms, editable curves and per-photo automatic levels
 - Local grading recipes, JSON exchange, and non-overwriting JPEG / PNG / WebP export

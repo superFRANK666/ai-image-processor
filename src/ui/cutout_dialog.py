@@ -273,7 +273,7 @@ class CutoutDialog(QDialog):
         self.stop_btn.clicked.connect(self._stop_or_close)
         footer.addWidget(self.stop_btn)
         self.apply_btn = QPushButton("更新选区")
-        self.apply_btn.setToolTip("将修整后的二值选区用于 3D 生成，不更改原图")
+        self.apply_btn.setToolTip("将修整后的选区用于 3D 生成，保留半透明边缘和原图")
         self.apply_btn.clicked.connect(lambda: self._start("apply"))
         footer.addWidget(self.apply_btn)
         self.save_btn = QPushButton("导出 PNG…")

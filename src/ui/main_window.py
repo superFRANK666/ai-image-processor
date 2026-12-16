@@ -4,7 +4,6 @@ AI全模态影像处理软件主界面
 """
 
 import sys
-import weakref
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 import numpy as np
@@ -20,6 +19,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTabWidget,
     QToolBar,
+    QToolButton,
     QStatusBar,
     QFileDialog,
     QMessageBox,
@@ -33,6 +33,7 @@ from PySide6.QtCore import Qt, QThread, Signal, QSize, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 
 from .image_viewer import ImageViewer
+from .history_menu import fill_history_menu
 from .color_grading_panel import ColorGradingPanel
 from .agi_camera_panel import AGICameraPanel
 from .image_library_panel import ImageLibraryPanel
@@ -43,6 +44,7 @@ from .style_sheet import get_dark_style
 # 导入配置 (使用相对导入)
 from ..core.config import UI_CONFIG, SUPPORTED_FORMATS, IMAGE_INDEX_DIR, APP_VERSION
 from ..core.runtime import low_memory
+from ..core.history import EditStack, GradeStep
 from ..core.model_manager import ModelManager
 
 # 延迟导入 AI 模块（类型检查时导入,运行时延迟）
@@ -96,9 +98,9 @@ class MainWindow(QMainWindow):
         self.thread: Optional[ProcessingThread] = None
 
         # 历史记录栈（用于撤销功能）
-        self._history_stack = []
-        self._redo_stack = []
-        self._saved_image = None
+        self._history_stack = EditStack(self.MAX_HISTORY, self.HISTORY_BYTES)
+        self._redo_stack = EditStack(self.MAX_HISTORY, self.HISTORY_BYTES)
+        self._saved_params = None
         self._pending_grade = None
         self._closing = False
         self._tool_dialog = None
@@ -356,6 +358,8 @@ class MainWindow(QMainWindow):
         self.redo_action.setShortcut(QKeySequence.Redo)
         self.redo_action.triggered.connect(self.redo)
         edit_menu.addAction(self.redo_action)
+        self.history_menu = edit_menu.addMenu("历史记录")
+        self.history_menu.aboutToShow.connect(self._show_history)
         self._update_actions()
 
         reset_action = QAction("重置", self)
@@ -419,6 +423,12 @@ class MainWindow(QMainWindow):
         # 撤销
         toolbar.addAction(self.undo_action)
         toolbar.addAction(self.redo_action)
+        self.history_btn = QToolButton()
+        self.history_btn.setText("历史记录")
+        self.history_btn.setToolTip("跳到任意调色步骤，勾选项为当前画面")
+        self.history_btn.setPopupMode(QToolButton.InstantPopup)
+        self.history_btn.setMenu(self.history_menu)
+        toolbar.addWidget(self.history_btn)
 
         # 重置
         reset_btn = QAction("重置", self)
@@ -571,7 +581,7 @@ class MainWindow(QMainWindow):
         self.current_file_path = path
         self.current_alpha = alpha
         self.original_image = image
-        self._saved_image = weakref.ref(image)
+        self._saved_params = None
         self._history_stack.clear()
         self._redo_stack.clear()
         self._display(image, None)
@@ -586,7 +596,7 @@ class MainWindow(QMainWindow):
 
     def _display(self, image, params):
         self.current_image = image
-        self.setWindowModified(self._saved_image is not None and self._saved_image() is not image)
+        self.setWindowModified(self._saved_params != params)
         self.color_panel.setEnabled(True)
         self._current_params = params
         self.image_viewer.set_image(image, self.current_alpha)
@@ -641,7 +651,7 @@ class MainWindow(QMainWindow):
                 )
                 return
             self.current_file_path = path
-            self._saved_image = weakref.ref(image)
+            self._saved_params = self._current_params
             self.setWindowModified(False)
             self._update_info()
             flattened = alpha is not None and ext in (".jpg", ".jpeg", ".bmp")
@@ -659,33 +669,65 @@ class MainWindow(QMainWindow):
             action.setEnabled(idle and self.current_image is not None)
         self.undo_action.setEnabled(idle and bool(self._history_stack))
         self.redo_action.setEnabled(idle and bool(self._redo_stack))
+        available = idle and bool(self._history_stack or self._redo_stack)
+        self.history_menu.setEnabled(available)
+        if hasattr(self, "history_btn"):
+            self.history_btn.setEnabled(available)
 
-    def _remember(self, stack):
-        # 图片发布后只读，历史记录共享原图，避免重复复制。
-        stack.append((self.current_image, self._current_params))
-        while (
-            len(stack) > self.MAX_HISTORY
-            or sum(img.nbytes for img, _ in stack if img is not self.original_image)
-            > self.HISTORY_BYTES
-        ):
-            stack.pop(0)
+    def _show_history(self):
+        fill_history_menu(
+            self.history_menu, self._history_stack, self._redo_stack,
+            self._current_params, self._saved_params,
+            self._jump_history, self._restore_saved,
+        )
 
-    def _restore(self, source, target):
-        if source and self._idle():
-            self._remember(target)
-            self._display(*source.pop())
+    def _restore_saved(self):
+        if self._saved_params is None:
+            self.reset_image()
+        else:
+            self.apply_color_grading(self._saved_params)
+
+    def _remember(self):
+        self._history_stack.push(GradeStep(self.current_image, self._current_params))
+        self._redo_stack.clear()
+
+    def _jump_history(self, distance):
+        source, target = self._history_stack, self._redo_stack
+        if distance > 0:
+            source, target = target, source
+        count = abs(distance)
+        if not 1 <= count <= len(source) or not self._idle():
+            return
+        if self.color_panel._debounce_timer.isActive():
+            self.statusbar.showMessage("正在更新调色预览，请完成后重试", 2500)
+            return
+        step = source[-count]
+        current = GradeStep(self.current_image, self._current_params)
+
+        def restore(image):
+            # Keep both stacks unchanged if the background render fails.
+            source.transfer(target, current, count)
+            self._display(image, step.params)
+
+        if step.image is not None:
+            restore(step.image)
+        else:
+            original = self.original_image
+            self._start(
+                lambda: self._model("color_engine").apply_grading(original, step.params),
+                restore, "恢复调色记录",
+            )
 
     def undo(self):
-        self._restore(self._history_stack, self._redo_stack)
+        self._jump_history(-1)
 
     def redo(self):
-        self._restore(self._redo_stack, self._history_stack)
+        self._jump_history(1)
 
     def reset_image(self):
         if self.original_image is not None and self._idle():
             if self.current_image is not self.original_image:
-                self._remember(self._history_stack)
-                self._redo_stack.clear()
+                self._remember()
             self._display(self.original_image, None)
 
     def toggle_compare(self, checked: bool):
@@ -783,8 +825,7 @@ class MainWindow(QMainWindow):
             return self._model("color_engine").apply_grading(original, params), params
 
         def done(result):
-            self._remember(self._history_stack)
-            self._redo_stack.clear()
+            self._remember()
             self._display(*result)
             self.statusbar.showMessage("调色完成", 2000)
 
