@@ -23,11 +23,12 @@ The project is designed for local/offline usage after model download, with a PyS
 - Cancellable batch import and index rebuild, with background thumbnail decoding
 - Luminance and RGB histograms, editable curves and per-photo automatic levels
 - Local grading recipes, JSON exchange, and non-overwriting JPEG / PNG / WebP export
-- Natural language color grading with rule-based parsing and optional local LLM analysis
+- Choose automatic, rules-only or [local Qwen grading](docs/LLM_QUICKSTART.md), cancel inference and see which backend ran
 - Local image library management with semantic + visual feature search
 - Filter by palette, orientation, brightness or saturation in the library, picker and manager
 - Run separate synthetic camera and encoder checks with device and fallback reporting
 - 3D mesh and animation generation from images (depth + segmentation workflow)
+- [Scrub a turntable, save individual frames or export self-contained animated GLB and glTF files](docs/TURNTABLE.md)
 - Point, box and freehand selection with MobileSAM or optional SAM 2, with alternative outlines from one inference
 - Refine masks, export transparent PNGs, blur or replace the background, and reuse a corrected selection in 3D
 - Import full-size grayscale masks or reuse an existing alpha channel without running segmentation
@@ -105,7 +106,7 @@ python -m src.models --only clip multilingual minilm
 python -m src.models --probe-encoders --json
 ```
 
-Use `python -m src.models --all` for the five standard models. The original checkout installer `python scripts/download_all_models.py` is also supported. Downloads resume from partial files. For Qwen, use `--only qwen` and enable the local configuration.
+Use `python -m src.models --all` for the five standard models. The original checkout installer `python scripts/download_all_models.py` is also supported. Downloads resume from partial files. SAM 2 and Qwen are separate optional downloads.
 
 To use SAM 2 on still photos, install Torch, torchvision and a compatible Transformers version in the same environment. Then select **SAM 2** in the camera panel. **自动** keeps MobileSAM as the default and falls back to traditional selection. See [cutout examples and benchmarks](docs/CUTOUT.md).
 
@@ -156,12 +157,14 @@ python main.py --debug
 
 ## LLM Configuration (Optional)
 
-To enable local LLM analysis for color commands:
-1. Copy `llm_config.example.json` to `llm_config.json`
-2. Select one valid config block and simplify it to a single active config object
-3. Ensure corresponding model files are available locally
+Install Qwen2.5-1.5B-Instruct in the same environment as the editor. The download takes about 2.89 GiB. Inference needs several GiB more in memory.
 
-If `llm_config.json` is absent or disabled, the app falls back to non-LLM parsing.
+```bash
+python -m src.models --only qwen
+python -m src.models --probe qwen --json
+```
+
+Select **Qwen** beside the text box to use the verified model for the current session. Only the description goes to the local text model. Select **仅规则** to release it and use rules. **自动** handles explicit adjustment directions with rules and defaults to rules and optional MiniLM for other descriptions. To enable a language model in automatic mode, use [the configuration example](llm_config.example.json) in your [app data directory](docs/MODELS.md). See [the configuration guide](docs/LLM_CONFIG_GUIDE.md) for local model paths and CUDA options.
 
 ## Testing and Validation
 

@@ -1,9 +1,33 @@
-"""Publish complete files without replacing an existing file or symlink."""
+"""Publish complete files, either exclusively or after explicit Save As."""
 
 import errno
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+
+
+@contextmanager
+def atomic_output(path, *, cancelled=lambda: False):
+    """Give filename-based codecs a same-volume temporary file with the right suffix."""
+    target = Path(path)
+    if cancelled():
+        raise InterruptedError()
+    with NamedTemporaryFile(dir=target.parent, suffix=target.suffix, delete=False) as f:
+        temporary = Path(f.name)
+    try:
+        yield temporary
+        if not temporary.stat().st_size:
+            raise OSError("导出文件为空")
+        with temporary.open("r+b") as stream:
+            os.fsync(stream.fileno())
+        if target.exists():
+            temporary.chmod(target.stat().st_mode & 0o777)
+        if cancelled():
+            raise InterruptedError()
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _write(stream, data):

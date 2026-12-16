@@ -15,14 +15,14 @@ from .config import APP_HOME, IMAGE_INDEX_DIR, MODELS_DIR
 
 ENCODERS = {key: item["repo"] for key, item in ENCODER_FILES.items()}
 OPTIONAL = {key: item["repo"] for key, item in OPTIONAL_FILES.items()}
-OPTIONAL_PROBES = ("sam2",)
+OPTIONAL_PROBES = ("sam2", "qwen")
 MODELS = {
     "mobile-sam": ("MobileSAM", "主体分割", ("torch", "torchvision", "timm")),
     "depth-anything-small": ("Depth Anything", "单图深度", ("torch", "transformers")),
     "clip": ("CLIP", "图像检索", ("sentence_transformers",)),
     "multilingual": ("多语言 CLIP", "中文搜图，需 CLIP", ("sentence_transformers",)),
     "minilm": ("MiniLM", "语义调色", ("sentence_transformers",)),
-    "qwen": ("Qwen 2.5", "可选，需启用配置", ("torch", "transformers")),
+    "qwen": ("Qwen 2.5", "可选，文字调色", ("torch", "transformers")),
     "sam2": ("SAM 2", "可选，静态照片分割", ("torch", "torchvision", "transformers")),
 }
 LABELS = {
@@ -108,6 +108,8 @@ def measured(expected, run):
     start = perf_counter()
     try:
         actual, metrics = run()
+    except InterruptedError:
+        raise
     except Exception as exc:  # noqa: BLE001 - report a broken optional backend separately
         return {"state": "failed", "detail": str(exc) or type(exc).__name__}
     duration = round((perf_counter() - start) * 1000)
@@ -177,6 +179,10 @@ def report(
             from .camera_probe import probe
 
             row["probe"] = probe(key, device)
+        elif key == "qwen":
+            from .language_probe import probe_language
+
+            row["probe"] = probe_language(row["path"], device, cancelled)
         else:
             from .encoder_probe import probe_encoder
 

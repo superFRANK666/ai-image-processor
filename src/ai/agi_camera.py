@@ -726,7 +726,7 @@ class Image3DGenerator:
         self.use_gpu = use_gpu
 
     def generate_3d_mesh(self, image: np.ndarray, depth_scale: float = 0.5,
-                         mesh_resolution: int = 256) -> Mesh3D:
+                         mesh_resolution: int = 256, *, mask=None) -> Mesh3D:
         """
         从图像生成3D网格
 
@@ -738,6 +738,8 @@ class Image3DGenerator:
         Returns:
             Mesh3D: 生成的3D网格
         """
+        if mask is not None and (mask.shape != image.shape[:2] or mask.dtype != np.uint8):
+            raise ValueError("选区与图像不匹配")
         image = limited_image(image, 768 if low_memory() else 1536)
         depth = self.depth_estimator.estimate_depth(image)
 
@@ -748,6 +750,10 @@ class Image3DGenerator:
 
         image_resized = cv2.resize(image, (new_w, new_h))
         depth_resized = cv2.resize(depth, (new_w, new_h))
+        if mask is not None:
+            # Align mask samples to the same pixel centers as depth and colour.
+            alpha = cv2.resize(mask, (new_w, new_h), interpolation=cv2.INTER_NEAREST_EXACT)
+            depth_resized = self._stabilize_outline(depth_resized, alpha)
 
         # 生成顶点
         vertices, colors = self._create_vertices(image_resized, depth_resized, depth_scale)
@@ -755,11 +761,19 @@ class Image3DGenerator:
         # 生成面
         faces = self._create_faces(new_h, new_w)
 
-        # 计算法线
-        normals = self._compute_normals(vertices, faces)
-
-        # 生成UV坐标
         uvs = self._create_uvs(new_h, new_w)
+        if mask is not None:
+            # Drop triangles outside the selection, including holes. Compact
+            # indices so exported files contain no unused background vertices.
+            faces = faces[np.all(alpha.ravel()[faces] > 0, axis=1)]
+            if not len(faces):
+                raise ValueError("选区过细，请增大网格分辨率或扩展选区")
+            used = np.zeros(len(vertices), dtype=bool)
+            used[faces] = True
+            faces = (np.cumsum(used, dtype=np.int32) - 1)[faces]
+            vertices, colors, uvs = vertices[used], colors[used], uvs[used]
+            vertices -= (vertices.max(axis=0) + vertices.min(axis=0)) * 0.5
+        normals = self._compute_normals(vertices, faces)
 
         return Mesh3D(
             vertices=vertices,
@@ -770,14 +784,32 @@ class Image3DGenerator:
             texture=image
         )
 
+    @staticmethod
+    def _stabilize_outline(depth, alpha):
+        """Keep a background depth discontinuity from stretching the outer triangles."""
+        if np.all(alpha):
+            return depth
+        distance = cv2.distanceTransform(alpha, cv2.DIST_L2, 5)
+        sigma = max(1.0, max(alpha.shape) / 80)
+        confidence = np.minimum(distance / (2 * sigma), 1.0) ** 2
+        weights = confidence * (alpha.astype(np.float32) / 255)
+        mass = cv2.GaussianBlur(weights, (0, 0), sigma)
+        weighted = cv2.GaussianBlur(depth * weights, (0, 0), sigma)
+        near = np.divide(weighted, mass, out=depth.copy(), where=mass > 1e-7)
+        # Preserve interior detail exactly, including any holes in the selection.
+        blend = np.clip(distance / sigma - 1, 0, 1)
+        return np.where(alpha > 0, depth * blend + near * (1 - blend), depth)
+
     def _create_vertices(self, image: np.ndarray, depth: np.ndarray,
                          depth_scale: float) -> Tuple[np.ndarray, np.ndarray]:
         """创建顶点和颜色"""
         h, w = image.shape[:2]
 
         # 创建网格坐标
-        x = np.linspace(-1, 1, w)
-        y = np.linspace(-1, 1, h)
+        # Use a common scale for both axes to preserve the photo's proportions.
+        size = max(h, w)
+        x = np.linspace(-w / size, w / size, w)
+        y = np.linspace(-h / size, h / size, h)
         xx, yy = np.meshgrid(x, y)
 
         # 对深度图进行增强处理，增加深度对比度
@@ -905,164 +937,133 @@ class Animation3DRenderer:
         self.height = height
         self.use_open3d = True
 
-    def render_rotation_frames(self, mesh: Mesh3D, num_frames: int = 60,
-                               rotation_axis: str = 'y') -> List[np.ndarray]:
-        """
-        渲染360°旋转动画帧
-
-        Args:
-            mesh: 3D网格
-            num_frames: 帧数
-            rotation_axis: 旋转轴 ('x', 'y', 'z')
-
-        Returns:
-            帧图像列表
-        """
+    def render_rotation_frames(
+        self, mesh: Mesh3D, num_frames: int = 60, rotation_axis: str = "y",
+        *, progress=None, cancelled=lambda: False,
+    ) -> List[np.ndarray]:
+        """Render one revolution. Report only complete frames to the caller."""
         import threading
-        # Open3D 的可视化窗口必须在主线程创建，后台渲染走 CPU 路径。
+
+        if num_frames < 1 or rotation_axis not in ("x", "y", "z"):
+            raise ValueError("无效的动画帧数或旋转轴")
+        if cancelled():
+            raise InterruptedError()
+
+        def angles():
+            for i in range(num_frames):
+                if cancelled():
+                    raise InterruptedError()
+                yield 2 * math.pi * i / num_frames
+                if progress:
+                    progress(i + 1)
+            if cancelled():
+                raise InterruptedError()
+
+        # Open3D requires the main thread. Never create a native GL window from Qt workers.
         if self.use_open3d and threading.current_thread() is threading.main_thread():
             o3d = _geometry_library("open3d")
             if o3d is not None:
-                return self._render_with_open3d(mesh, num_frames, rotation_axis, o3d)
-        return self._render_simple(mesh, num_frames, rotation_axis)
+                frames = self._render_with_open3d(mesh, angles(), rotation_axis, o3d)
+                if frames is not None:
+                    return frames
+        return self._render_simple(mesh, angles(), rotation_axis, cancelled)
 
-    def _render_with_open3d(self, mesh: Mesh3D, num_frames: int,
-                            rotation_axis: str, o3d) -> List[np.ndarray]:
-        """使用Open3D渲染"""
-        # 创建Open3D网格
-        o3d_mesh = o3d.geometry.TriangleMesh()
-        o3d_mesh.vertices = o3d.utility.Vector3dVector(mesh.vertices)
-        o3d_mesh.triangles = o3d.utility.Vector3iVector(mesh.faces)
-        o3d_mesh.vertex_normals = o3d.utility.Vector3dVector(mesh.normals)
-        o3d_mesh.vertex_colors = o3d.utility.Vector3dVector(mesh.colors)
-
-        frames = []
+    def _render_with_open3d(self, mesh, angles, rotation_axis, o3d):
+        surface = o3d.geometry.TriangleMesh()
+        surface.vertices = o3d.utility.Vector3dVector(mesh.vertices)
+        surface.triangles = o3d.utility.Vector3iVector(mesh.faces)
+        surface.vertex_normals = o3d.utility.Vector3dVector(mesh.normals)
+        surface.vertex_colors = o3d.utility.Vector3dVector(mesh.colors)
         vis = o3d.visualization.Visualizer()
-        vis.create_window(width=self.width, height=self.height, visible=False)
-        vis.add_geometry(o3d_mesh)
+        if not vis.create_window(width=self.width, height=self.height, visible=False):
+            return None
+        try:
+            if not vis.add_geometry(surface):
+                return None
+            options = vis.get_render_option()
+            options.background_color = np.array([0.1, 0.1, 0.1])
+            options.light_on = True
+            options.mesh_show_back_face = True
+            vis.get_view_control().set_zoom(0.8)
+            frames = []
+            for angle in angles:
+                rotation = GeometryUtils.get_rotation_matrix(angle, rotation_axis)
+                surface.vertices = o3d.utility.Vector3dVector(mesh.vertices @ rotation.T)
+                surface.compute_vertex_normals()
+                vis.update_geometry(surface)
+                vis.poll_events()
+                vis.update_renderer()
+                frame = vis.capture_screen_float_buffer(do_render=True)
+                rgb = (np.asarray(frame) * 255).astype(np.uint8)
+                frames.append(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+            return frames
+        finally:
+            vis.destroy_window()
 
-        # 设置渲染选项
-        opt = vis.get_render_option()
-        opt.background_color = np.array([0.1, 0.1, 0.1])
-        opt.light_on = True
-
-        # 获取视图控制
-        ctr = vis.get_view_control()
-        ctr.set_zoom(0.8)
-
-        for i in range(num_frames):
-            angle = 2 * math.pi * i / num_frames
-
-            # 旋转网格
-            R = self._get_rotation_matrix(angle, rotation_axis)
-            rotated_vertices = mesh.vertices @ R.T
-            o3d_mesh.vertices = o3d.utility.Vector3dVector(rotated_vertices)
-            o3d_mesh.compute_vertex_normals()
-
-            vis.update_geometry(o3d_mesh)
-            vis.poll_events()
-            vis.update_renderer()
-
-            # 捕获帧
-            frame = vis.capture_screen_float_buffer(do_render=True)
-            frame = (np.asarray(frame) * 255).astype(np.uint8)
-            frames.append(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
-
-        vis.destroy_window()
-        return frames
-
-    def _render_simple(self, mesh: Mesh3D, num_frames: int,
-                       rotation_axis: str) -> List[np.ndarray]:
-        """简单渲染 (无Open3D时的回退方案)"""
+    def _render_simple(self, mesh, angles, rotation_axis, cancelled):
+        # Fixed framing through the whole turn avoids cropping tall or deep meshes.
+        radius = np.linalg.norm(mesh.vertices, axis=1).max()
+        scale = min(0.4, 0.46 / max(float(radius), 1e-6))
+        faces = mesh.faces
+        face_colors = mesh.colors[faces].mean(axis=1)[:, ::-1] * 255
         frames = []
-
-        for i in range(num_frames):
-            angle = 2 * math.pi * i / num_frames
-
-            # 使用GeometryUtils旋转顶点
-            rotated_vertices = GeometryUtils.rotate_points(mesh.vertices, angle, rotation_axis)
-
-            # 简单投影渲染
-            frame = self._simple_projection_render(rotated_vertices, mesh.faces, mesh.colors)
-            frames.append(frame)
-
+        for angle in angles:
+            vertices = GeometryUtils.rotate_points(mesh.vertices, angle, rotation_axis)
+            projected, z = GeometryUtils.orthographic_projection(
+                vertices, self.width, self.height, scale=scale
+            )
+            depths = z[faces].mean(axis=1)
+            light = GeometryUtils.depth_based_lighting(depths, z.min(), z.max())
+            colors = face_colors * light[:, None] if np.ndim(light) else face_colors
+            triangles = projected.astype(np.int32)[faces]
+            bgr = colors.astype(np.uint8)
+            frames.append(self._paint_faces(triangles, bgr, np.argsort(depths), cancelled))
         return frames
 
-    def _get_rotation_matrix(self, angle: float, axis: str) -> np.ndarray:
-        """获取旋转矩阵 (使用GeometryUtils)"""
-        return GeometryUtils.get_rotation_matrix(angle, axis)
+    def _paint_faces(self, triangles, bgr, order, cancelled):
+        """Preserve the painter's order while batching faces smaller than a pixel."""
+        h, w = self.height, self.width
+        if (len(order) > h * w // 3 and triangles.min() >= 0
+                and triangles[:, :, 0].max() < w and triangles[:, :, 1].max() < h):
+            a, b, c = triangles[:, 0], triangles[:, 1], triangles[:, 2]
+            span = np.maximum(np.maximum(a, b), c) - np.minimum(np.minimum(a, b), c)
+            large = (span[:, 0] > 1) | (span[:, 1] > 1)
+            # An integer triangle inside a 2x2 pixel footprint covers exactly
+            # its vertex pixels. Paint larger spans with OpenCV, then use the
+            # last face touching each vertex, including overlaps and ties.
+            ranks = np.empty(len(order), dtype=np.int32)
+            ranks[order] = np.arange(len(order), dtype=np.int32)
+            ids = np.full((h, w), -1, dtype=np.int32)
+            remaining = order[large[order]]
+            for start in range(0, len(remaining), 8192):
+                if cancelled():
+                    raise InterruptedError()
+                for index in remaining[start:start + 8192]:
+                    cv2.fillConvexPoly(ids, triangles[index], int(ranks[index]))
+            pixels = triangles[:, :, 0] + w * triangles[:, :, 1]
+            np.maximum.at(ids.ravel(), pixels, ranks[:, None])
+            palette = np.empty((len(order) + 1, 3), np.uint8)
+            palette[-1] = 25
+            palette[:-1] = bgr[order]
+            return palette[ids]
 
-    def _simple_projection_render(self, vertices: np.ndarray, faces: np.ndarray,
-                                  colors: np.ndarray) -> np.ndarray:
-        """简单正交投影渲染（使用GeometryUtils）"""
-        frame = np.zeros((self.height, self.width, 3), dtype=np.uint8)
-        frame[:] = [25, 25, 25]  # 深灰背景
-
-        # 使用GeometryUtils进行正交投影
-        projected, z_values = GeometryUtils.orthographic_projection(
-            vertices, self.width, self.height, scale=0.4
-        )
-
-        # 每帧只计算一次深度范围，批量投影和着色，OpenCV 负责裁剪。
-        depths = z_values[faces].mean(axis=1)
-        order = np.argsort(depths)
-        lighting = GeometryUtils.depth_based_lighting(depths, z_values.min(), z_values.max())
-        face_colors = colors[faces].mean(axis=1)[:, ::-1] * 255
-        if np.ndim(lighting):
-            face_colors *= lighting[:, None]
-        triangles = projected.astype(np.int32)[faces]
-        bgr = face_colors.astype(np.uint8)
-        for index in order:
-            cv2.fillConvexPoly(frame, triangles[index], bgr[index].tolist())
-
+        frame = np.full((h, w, 3), 25, dtype=np.uint8)
+        for start in range(0, len(order), 8192):
+            if cancelled():
+                raise InterruptedError()
+            for index in order[start:start + 8192]:
+                cv2.fillConvexPoly(frame, triangles[index], bgr[index].tolist())
         return frame
 
+    def export_gif(self, frames, output_path, fps=30, *, progress=None, cancelled=lambda: False):
+        from ..utils.animation_io import save_gif
 
-    def export_gif(self, frames: List[np.ndarray], output_path: str, fps: int = 30):
-        """
-        导出GIF动画
+        save_gif(frames, output_path, fps, progress=progress, cancelled=cancelled)
 
-        Args:
-            frames: 帧列表
-            output_path: 输出路径
-            fps: 帧率
-        """
-        from PIL import Image
-        if not frames or fps <= 0:
-            raise ValueError("无效的动画或帧率")
-        def convert(frame):
-            return Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    def export_video(self, frames, output_path, fps=30, *, progress=None, cancelled=lambda: False):
+        from ..utils.animation_io import save_video
 
-        images = map(convert, frames)
-        next(images).save(output_path, format="GIF", save_all=True, append_images=images,
-                          duration=round(1000 / fps), loop=0)
-
-    def export_video(self, frames: List[np.ndarray], output_path: str, fps: int = 30):
-        """
-        导出视频
-
-        Args:
-            frames: 帧列表
-            output_path: 输出路径
-            fps: 帧率
-        """
-        if not frames or fps <= 0:
-            raise ValueError("无效的动画或帧率")
-        suffix = Path(output_path).suffix.lower()
-        if suffix not in (".mp4", ".avi"):
-            raise ValueError("请选择 MP4 或 AVI")
-        h, w = frames[0].shape[:2]
-        fourcc = cv2.VideoWriter_fourcc(*("MJPG" if suffix == ".avi" else "mp4v"))
-        out = cv2.VideoWriter(output_path, fourcc, fps, (w, h))
-        try:
-            if not out.isOpened():
-                raise OSError("视频编码器不可用或路径无法写入")
-            for frame in frames:
-                if frame.shape[:2] != (h, w):
-                    raise ValueError("视频帧尺寸不一致")
-                out.write(frame if frame.ndim == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR))
-        finally:
-            out.release()
+        save_video(frames, output_path, fps, progress=progress, cancelled=cancelled)
 
 
 class AGICamera:
@@ -1256,7 +1257,7 @@ class AGICamera:
         return overlay
 
     def capture_to_3d(self, image: np.ndarray, depth_scale: float = 0.5,
-                      mesh_resolution: int = 256) -> Mesh3D:
+                      mesh_resolution: int = 256, *, mask=None) -> Mesh3D:
         """
         将图像转换为3D模型
 
@@ -1268,7 +1269,7 @@ class AGICamera:
         Returns:
             3D网格
         """
-        return self.generator.generate_3d_mesh(image, depth_scale, mesh_resolution)
+        return self.generator.generate_3d_mesh(image, depth_scale, mesh_resolution, mask=mask)
 
     def generate_demo_animation(self, image: np.ndarray, num_frames: int = 60,
                                 rotation_axis: str = 'y',
@@ -1305,7 +1306,13 @@ class AGICamera:
         if self.current_image is None or self.current_mask is None:
             return None
 
-        # 获取物体边界框
+        mesh = self.capture_object_3d(depth_scale)
+        return self.renderer.render_rotation_frames(mesh, num_frames, rotation_axis)
+
+    def capture_object_3d(self, depth_scale=0.5, mesh_resolution=256):
+        """Generate a cropped surface using the exact selection attached by the editor."""
+        if self.current_image is None or self.current_mask is None:
+            raise ValueError("请先选择主体")
         x1, y1, x2, y2 = ObjectSegmenter.get_object_bbox(self.current_mask)
 
         # 添加边距
@@ -1317,13 +1324,12 @@ class AGICamera:
         y2 = min(h, y2 + padding)
 
         # 裁剪物体区域
-        cropped_image = self.current_image[y1:y2, x1:x2]
-        cropped_mask = self.current_mask[y1:y2, x1:x2]
+        limit = 768 if low_memory() else 1536
+        cropped_image = limited_image(self.current_image[y1:y2, x1:x2], limit)
+        cropped_mask = limited_image(self.current_mask[y1:y2, x1:x2], limit)
         object_image = flatten_pixels(cropped_image, cropped_mask, gray=30)
 
-        # 生成3D动画
-        mesh = self.capture_to_3d(object_image, depth_scale)
-        return self.renderer.render_rotation_frames(mesh, num_frames, rotation_axis)
+        return self.capture_to_3d(object_image, depth_scale, mesh_resolution, mask=cropped_mask)
 
     def has_selection(self) -> bool:
         """检查是否有选中的物体"""
@@ -1339,17 +1345,24 @@ class AGICamera:
         """检查分割器是否可用"""
         return self.segmenter.is_available()
 
-    def export_3d_model(self, mesh: Mesh3D, output_path: str, format: str = 'obj'):
-        """
-        导出3D模型
+    def export_3d_model(self, mesh: Mesh3D, output_path: str, format: str = 'obj',
+                        *, rotation=None, cancelled=lambda: False):
+        """Export the current mesh, optionally with a glTF (axis, seconds) rotation."""
+        from ..utils.publication import atomic_output
 
-        Args:
-            mesh: 3D网格
-            output_path: 输出路径
-            format: 导出格式 ('obj', 'gltf', 'glb', 'stl')
-        """
         if format not in ("obj", "gltf", "glb", "stl"):
             raise ValueError("不支持的模型格式")
+        with atomic_output(output_path, cancelled=cancelled) as temporary:
+            if format in ("glb", "gltf"):
+                from ..utils.gltf import write_gltf
+
+                write_gltf(mesh, temporary, binary=format == "glb", rotation=rotation)
+            elif rotation is not None:
+                raise ValueError("带动画的模型请选择 GLB 或 glTF 格式")
+            else:
+                self._write_static_mesh(mesh, str(temporary), format)
+
+    def _write_static_mesh(self, mesh, output_path, format):
         trimesh = _geometry_library("trimesh")
         if trimesh is not None:
             tri_mesh = trimesh.Trimesh(
@@ -1390,7 +1403,8 @@ class AGICamera:
                 f.write(f"f {face[0]+1}//{face[0]+1} {face[1]+1}//{face[1]+1} {face[2]+1}//{face[2]+1}\n")
 
     def generate_multiview_3d(self, image_paths: List[str], depth_scale: float = 0.7,
-                              mesh_resolution: int = 256) -> Tuple[Mesh3D, List[np.ndarray]]:
+                              mesh_resolution: int = 256, *, num_frames=60, rotation_axis="y",
+                              progress=None, cancelled=lambda: False) -> Tuple[Mesh3D, List[np.ndarray]]:
         """
         从多视角图片生成更精确的3D模型
 
@@ -1408,7 +1422,7 @@ class AGICamera:
         if len(image_paths) < 2:
             raise ValueError("多视角重建需要至少2张图片")
 
-        fused_depth, fused_color = self._fuse_multiview(image_paths)
+        fused_depth, fused_color = self._fuse_multiview(image_paths, cancelled=cancelled)
 
         # 使用融合后的深度重新生成顶点
         h, w = fused_depth.shape[:2]
@@ -1428,15 +1442,17 @@ class AGICamera:
                       colors, self.generator._create_uvs(new_h, new_w), fused_color)
 
         # 6. 生成预览动画
-        frames = self.renderer.render_rotation_frames(mesh, 60, 'y')
-
-        print(f"[多视角3D] 3D模型生成完成")
+        frames = self.renderer.render_rotation_frames(
+            mesh, num_frames, rotation_axis, progress=progress, cancelled=cancelled
+        )
         return mesh, frames
 
-    def _fuse_multiview(self, image_paths):
+    def _fuse_multiview(self, image_paths, *, cancelled=lambda: False):
         """Stream views into a fixed-size accumulator instead of caching all RGB and depth maps."""
         valid_count = 0
         for index, path in enumerate(image_paths):
+            if cancelled():
+                raise InterruptedError()
             source = imread_safe(path)
             if source is None:
                 continue
@@ -1505,8 +1521,9 @@ class AGICamera:
         h, w = image.shape[:2]
 
         # 创建网格坐标
-        x = np.linspace(-1, 1, w)
-        y = np.linspace(-1, 1, h)
+        size = max(h, w)
+        x = np.linspace(-w / size, w / size, w)
+        y = np.linspace(-h / size, h / size, h)
         xx, yy = np.meshgrid(x, y)
 
         # 对深度进行增强处理
@@ -1540,5 +1557,7 @@ class AGICamera:
         Returns:
             动画帧列表
         """
-        mesh, frames = self.generate_multiview_3d(image_paths, depth_scale)
-        return self.renderer.render_rotation_frames(mesh, num_frames, rotation_axis)
+        _, frames = self.generate_multiview_3d(
+            image_paths, depth_scale, num_frames=num_frames, rotation_axis=rotation_axis
+        )
+        return frames

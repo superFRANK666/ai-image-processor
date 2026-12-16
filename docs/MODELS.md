@@ -6,6 +6,8 @@
 
 **实测搜图与调色** 会比较红球、蓝球与对应英文及中文描述的相似度，再用两对短语验证 MiniLM。检查包括向量维度、数值、实际设备和匹配排序。中文测试复用 CLIP 产生的两条图像向量。两个实测按钮可以依次使用，结果会在本次查看期间保留。实拍样本测试见[图库验证](LIBRARY.md)。
 
+选中 **Qwen 2.5** 所在行，可用两条固定短语直接测试冷暖色温。自检会释放编辑器缓存的语言模型，再加载标准权重。关闭自检后，下次提交描述时会重新按需加载。自检不会读照片，也不会生成配置文件。详见[本地文字调色](LLM_QUICKSTART.md)。
+
 ## 从命令行使用
 
 在运行编辑器的 Python 环境中执行。安装软件包后可用 `ai-image-models` 替代 `python -m src.models`。
@@ -18,10 +20,12 @@
 | 实测相机，报告设备、耗时、选区交并比和深度范围 | `python -m src.models --probe-camera --json` |
 | 实测三个编码器，报告向量维度、匹配数量和最小分差 | `python -m src.models --probe-encoders --json` |
 | 单独实测 SAM 2 的图像分割 | `python -m src.models --probe sam2 --json` |
+| 单独实测 Qwen 的冷暖判断 | `python -m src.models --probe qwen --json` |
 | 安装或续传相机权重 | `python -m src.models --camera` |
 | 安装或续传搜图和调色编码器 | `python -m src.models --only clip multilingual minilm` |
 | 安装以上五个标准模型 | `python -m src.models --all` |
 | 另装可选的 SAM 2 | `python -m src.models --only sam2` |
+| 另装可选的 Qwen | `python -m src.models --only qwen` |
 
 `--status` 或 `--json` 会禁止下载。默认状态报告只提供清单，缺少可选模型也返回 0。指定 `--only`、`--camera` 或 `--all` 检查时，文件不完整或与标准版不符会返回 1。文件检查会列出未找到的 Python 包，实际加载仍可能受驱动或依赖版本影响。JSON 包含本机路径，分享前可先移除路径信息。
 
@@ -49,7 +53,7 @@
 
 相机清单位于 [model_download.py](../src/utils/model_download.py)，三个编码器的 32 个文件记录在 [encoder_files.json](../src/utils/encoder_files.json)。两个可选模型的 12 个文件记录在 [optional_files.json](../src/utils/optional_files.json)。清单固定仓库版本、文件大小和 SHA-256。`--all` 保持原有的五模型范围，另外两个模型按需单独安装。
 
-在设备自检中选择 SAM 2 所在行可单独实测。使用已验证的 Torch、torchvision 与 `transformers>=4.57,<5` 组合，操作见[主体抠图](CUTOUT.md)。只安装文件不会切换相机默认的分割方式。Qwen 需要单独启用本地配置。
+在设备自检中选择 SAM 2 所在行可单独实测。使用已验证的 Torch、torchvision 与 `transformers>=4.57,<5` 组合，操作见[主体抠图](CUTOUT.md)。安装可选权重不会改变编辑器的默认方式。选择 Qwen 即可使用标准模型。若希望「自动」模式也调用语言模型，请参考[配置说明](LLM_CONFIG_GUIDE.md)。
 
 安装前请备份同名的自定义权重。安装器只在完整文件通过校验后替换目标。中断后再次运行同一条命令即可。大于 128 MiB 的文件会请求最多 32 MiB 的分段。服务器不支持断点时可能重新传输已接收的部分。安装器保留有效的 `.part` 进度，也会尝试复用旧版安装器中摘要相同的未完成文件。多个进程写同一文件时会排队，等待超时可稍后重试。目录中的隐藏锁文件可保留，进程结束时系统释放文件锁。
 

@@ -33,7 +33,8 @@ def show_status(
         )
     probing = probe_camera or probe_encoders or probe_optional is not None
     if as_json:
-        print(json.dumps(result, ensure_ascii=False))
+        # A redirected Windows console may use an ANSI code page.
+        print(json.dumps(result))
     else:
         print("模型目录", result["models_dir"])
         print("图库目录", result["index_dir"])

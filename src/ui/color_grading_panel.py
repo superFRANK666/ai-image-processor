@@ -5,6 +5,7 @@
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
 # 使用相对导入
 from ..ai import ColorGradingParams
 from ..core.recipes import RANGES, parse_clipboard
+from ..core.runtime import models_enabled
 from .recipe_bar import RecipeBar
 from .tone_curve import ToneCurvePanel
 from .ui_utils import WheelBlocker
@@ -132,9 +134,26 @@ class ColorGradingPanel(QWidget):
 
         # 输入框
         input_layout = QHBoxLayout()
+        self.text_mode = QComboBox()
+        self.text_mode.setAccessibleName("文字调色方式")
+        self.text_mode.addItem("自动", "auto")
+        self.text_mode.addItem("仅规则", "rules")
+        self.text_mode.addItem("Qwen", "qwen")
+        self.text_mode.setToolTip(
+            "自动优先处理明确指令，其余描述按配置使用本地语言模型或 MiniLM。\n"
+            "仅规则无需模型。Qwen 使用单独安装的标准 1.5B 模型，首次加载需要数 GB 内存。\n"
+            "切换方式将释放上一种方式的解析器，本次选择不会写入配置。"
+        )
+        self._mode_wheel = WheelBlocker(self.text_mode)
+        self.text_mode.installEventFilter(self._mode_wheel)
+        if not models_enabled():
+            self.text_mode.setCurrentIndex(self.text_mode.findData("rules"))
+            self.text_mode.setEnabled(False)
+            self.text_mode.setToolTip("本次启动已停用 AI 模型")
+        input_layout.addWidget(self.text_mode)
         self.text_input = QLineEdit()
         self.text_input.setPlaceholderText("例如：暖调，提高对比度")
-        input_layout.addWidget(self.text_input)
+        input_layout.addWidget(self.text_input, 1)
 
         self.apply_btn = QPushButton("应用")
         self.apply_btn.setMinimumWidth(60)

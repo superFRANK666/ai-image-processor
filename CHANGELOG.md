@@ -1,5 +1,11 @@
 ## Unreleased
 
+- Export self-contained static or animated GLB and glTF files with vertex colours, normalized normals and rotation tracks.
+- Keep the exact rendered mesh with its preview, clip it to the subject, preserve proportions and reduce depth spikes at mask boundaries.
+- Scrub the preview, save a PNG frame and cancel rendering or encoding. Fix GIF timing and verify videos before replacing a destination.
+- Add a session-only choice of automatic, rules-only or offline Qwen grading and report the active backend.
+- Validate language model output before rendering, allow cancellation and preserve edits when explicit inference fails.
+- Check warm and cool directions with a standalone Qwen probe and avoid loading a second copy during desktop checks.
 - Add offline SAM 2 for still photos with point, box and freehand selection and a separate on-device probe.
 - Switch between distinct scored outlines without another model call. Preserve the last good mask on failure.
 - Correct strided MPS pooling in the SAM 2 encoder and support both OpenCV coordinate layouts for freehand selection.

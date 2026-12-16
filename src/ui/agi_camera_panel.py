@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QGroupBox, QSlider, QComboBox, QSpinBox, QFileDialog, QSizePolicy, QButtonGroup
 )
-from PySide6.QtCore import Qt, Signal, QTimer, QEvent
+from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QElapsedTimer, QSignalBlocker
 from PySide6.QtGui import QPixmap, QImage, QPainter, QColor
 import cv2
 
@@ -316,95 +316,93 @@ class ClickableImageLabel(QWidget):
 
 
 class AnimationPreview(QLabel):
-    """动画预览组件"""
+    """Play or scrub the rendered frames while keeping the originals intact."""
+
+    frame_changed = Signal(int)
 
     def __init__(self):
         super().__init__()
         self.setAlignment(Qt.AlignCenter)
         self.setMinimumSize(280, 350)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)  # 允许扩展
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setStyleSheet("background: #1a1a1a; border: 1px solid #404040;")
-
-        self._frames: List[np.ndarray] = []
+        self._frames = []
         self._current_frame = 0
-        self._playing = False
-
-        self._timer = QTimer()
+        self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.timeout.connect(self._next_frame)
+        self._clock = QElapsedTimer()
+        self.set_frames([])
 
-        self.setText("预览区域\n生成3D模型后可在此查看")
+    def sizeHint(self):
+        # Let the scroll area follow the viewport height, not the last pixmap.
+        return self.minimumSize()
 
-    def set_frames(self, frames: List[np.ndarray]):
-        """设置动画帧"""
+    def minimumSizeHint(self):
+        return self.minimumSize()
+
+    @property
+    def index(self):
+        return self._current_frame
+
+    @property
+    def current_frame(self):
+        return self._frames[self.index] if self._frames else None
+
+    def set_frames(self, frames):
+        self.pause()
         self._frames = frames
         self._current_frame = 0
         if frames:
-            self._show_frame(0)
-
-    def _show_frame(self, index: int):
-        """显示指定帧"""
-        if not self._frames or index >= len(self._frames):
-            return
-
-        frame = self._frames[index]
-
-        # 调整大小以适应显示区域
-        h, w = frame.shape[:2]
-        max_size = min(self.width() - 10, self.height() - 10)
-        if max_size <= 0:
-            max_size = 100
-        scale = max_size / max(h, w)
-        new_w, new_h = int(w * scale), int(h * scale)
-        frame = cv2.resize(frame, (new_w, new_h))
-
-        # 转换为QPixmap - 确保数据独立拷贝避免悬垂指针
-        if len(frame.shape) == 2:
-            img_data = np.ascontiguousarray(frame).copy()
-            q_image = QImage(img_data.data, new_w, new_h, new_w, QImage.Format_Grayscale8)
+            self.seek(0)
         else:
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            img_data = np.ascontiguousarray(rgb).copy()
-            q_image = QImage(img_data.data, new_w, new_h, new_w * 3, QImage.Format_RGB888)
+            self.setText("生成模型或动画后在这里预览")
 
-        self.setPixmap(QPixmap.fromImage(q_image.copy()))
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._show_frame()
 
-    def _next_frame(self):
-        """切换到下一帧"""
+    def _show_frame(self):
         if not self._frames:
             return
+        frame = self._frames[self.index]
+        h, w = frame.shape[:2]
+        scale = min(max(1, self.width() - 10) / w, max(1, self.height() - 10) / h)
+        size = max(1, round(w * scale)), max(1, round(h * scale))
+        preview = cv2.resize(frame, size, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+        self.setPixmap(QPixmap.fromImage(to_qimage(preview)))
 
-        self._current_frame = (self._current_frame + 1) % len(self._frames)
-        self._show_frame(self._current_frame)
+    def seek(self, index):
+        if 0 <= index < len(self._frames):
+            self._current_frame = index
+            self._show_frame()
+            self.frame_changed.emit(index)
 
-    def play(self, fps: int = 30):
-        """播放动画"""
+    def _next_frame(self):
         if self._frames:
-            self._playing = True
-            interval = int(1000 / fps)  # 根据fps计算间隔
-            self._timer.start(interval)
+            elapsed = round(self._clock.elapsed() * self._fps / 1000)
+            self.seek((self._start_frame + elapsed) % len(self._frames))
+
+    def play(self, fps=30):
+        if len(self._frames) > 1:
+            self._fps = fps
+            self._start_frame = self.index
+            self._clock.start()
+            self._timer.start(max(1, round(1000 / fps)))
 
     def pause(self):
-        """暂停动画"""
-        self._playing = False
         self._timer.stop()
 
     def stop(self):
-        """停止动画"""
-        self._playing = False
-        self._timer.stop()
-        self._current_frame = 0
-        if self._frames:
-            self._show_frame(0)
+        self.pause()
+        self.seek(0)
 
-    def is_playing(self) -> bool:
-        """是否正在播放"""
-        return self._playing
+    def is_playing(self):
+        return self._timer.isActive()
 
-    def set_frame_rate(self, fps: int):
-        """设置帧率"""
-        interval = int(1000 / fps)
-        if self._playing:
-            self._timer.setInterval(interval)
+    def set_frame_rate(self, fps):
+        if self.is_playing():
+            self.play(fps)
 
 
 class AGICameraPanel(QWidget):
@@ -425,6 +423,7 @@ class AGICameraPanel(QWidget):
     generate_multiview_3d_requested = Signal(dict)  # 多视角3D重建
     export_animation_requested = Signal(object, str, int)
     export_3d_model_requested = Signal()  # 导出3D模型
+    export_rotation_requested = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -439,6 +438,7 @@ class AGICameraPanel(QWidget):
         self.image_db = None  # 图像数据库引用
         self._setup_ui()
         self._connect_signals()
+        self.set_animation([])
 
         # 注意:不再使用全局事件过滤器，所有鼠标事件由 ClickableImageLabel 直接处理
 
@@ -543,11 +543,27 @@ class AGICameraPanel(QWidget):
         layout.addWidget(selection_group)
 
         # 预览区域
-        preview_group = QGroupBox("3D预览")
-        preview_layout = QVBoxLayout(preview_group)
+        self.preview_group = QGroupBox("3D 预览")
+        preview_layout = QVBoxLayout(self.preview_group)
+        hint = QLabel("单图生成的是可见面的浮雕，背面沿用正面的颜色。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #bbb; font-size: 11px;")
+        preview_layout.addWidget(hint)
 
         self.preview = AnimationPreview()
         preview_layout.addWidget(self.preview)
+
+        timeline = QHBoxLayout()
+        self.timeline = QSlider(Qt.Horizontal)
+        self.timeline.setAccessibleName("预览帧")
+        self.timeline.installEventFilter(self._wheel_blocker)
+        self.frame_label = QLabel()
+        self.save_frame_btn = QPushButton("保存此帧…")
+        self.save_frame_btn.setToolTip("按渲染尺寸保存当前帧为 PNG")
+        timeline.addWidget(self.timeline, 1)
+        timeline.addWidget(self.frame_label)
+        timeline.addWidget(self.save_frame_btn)
+        preview_layout.addLayout(timeline)
 
         # 播放控制
         control_layout = QHBoxLayout()
@@ -571,7 +587,7 @@ class AGICameraPanel(QWidget):
         control_layout.addWidget(self.fps_spin)
 
         preview_layout.addLayout(control_layout)
-        layout.addWidget(preview_group)
+        layout.addWidget(self.preview_group)
 
         # 3D生成参数
         params_group = QGroupBox("生成参数")
@@ -637,7 +653,7 @@ class AGICameraPanel(QWidget):
         multiview_layout = QVBoxLayout(multiview_group)
 
         # 说明文字
-        multiview_hint = QLabel("上传同一物体的多角度照片，可获得更精确的3D模型")
+        multiview_hint = QLabel("按环绕顺序选择同一物体的照片，融合深度生成近似表面")
         multiview_hint.setStyleSheet("color: #888; font-size: 11px;")
         multiview_hint.setWordWrap(True)
         multiview_layout.addWidget(multiview_hint)
@@ -690,16 +706,24 @@ class AGICameraPanel(QWidget):
 
         # 导出按钮
         export_group = QGroupBox("导出")
-        export_layout = QHBoxLayout(export_group)
+        export_layout = QVBoxLayout(export_group)
+        formats = QHBoxLayout()
 
-        self.export_model_btn = QPushButton("导出3D模型")
-        export_layout.addWidget(self.export_model_btn)
+        self.export_model_btn = QPushButton("静态模型…")
+        formats.addWidget(self.export_model_btn)
 
-        self.export_gif_btn = QPushButton("导出GIF")
-        export_layout.addWidget(self.export_gif_btn)
+        self.export_gif_btn = QPushButton("GIF…")
+        formats.addWidget(self.export_gif_btn)
 
-        self.export_video_btn = QPushButton("导出视频")
-        export_layout.addWidget(self.export_video_btn)
+        self.export_video_btn = QPushButton("视频…")
+        formats.addWidget(self.export_video_btn)
+        export_layout.addLayout(formats)
+        self.export_rotation_btn = QPushButton("导出旋转模型 · GLB / glTF…")
+        self.export_rotation_btn.setToolTip(
+            "导出带旋转关键帧的单文件模型。动画采用预览的轴和帧数，时长随帧率调整。"
+            "只有静态模型时使用当前参数，无需渲染整段视频。"
+        )
+        export_layout.addWidget(self.export_rotation_btn)
 
         layout.addWidget(export_group)
 
@@ -741,6 +765,9 @@ class AGICameraPanel(QWidget):
         self.play_btn.clicked.connect(self._on_play_clicked)
         self.stop_btn.clicked.connect(self._on_stop_clicked)
         self.fps_spin.valueChanged.connect(self.preview.set_frame_rate)
+        self.timeline.valueChanged.connect(self._scrub)
+        self.preview.frame_changed.connect(self._frame_changed)
+        self.save_frame_btn.clicked.connect(self._save_frame)
 
         # 生成按钮
         self.generate_3d_btn.clicked.connect(self._on_generate_3d)
@@ -756,6 +783,7 @@ class AGICameraPanel(QWidget):
         self.export_model_btn.clicked.connect(self._export_model)
         self.export_gif_btn.clicked.connect(self._export_gif)
         self.export_video_btn.clicked.connect(self._export_video)
+        self.export_rotation_btn.clicked.connect(self._export_rotation)
 
     def _on_clear_selection(self):
         """清除选择"""
@@ -831,6 +859,17 @@ class AGICameraPanel(QWidget):
         self.play_btn.setChecked(False)
         self.play_btn.setText("播放")
 
+    def _scrub(self, index):
+        self._on_play_clicked(False)
+        self.play_btn.setChecked(False)
+        self.preview.seek(index)
+
+    def _frame_changed(self, index):
+        with QSignalBlocker(self.timeline):
+            self.timeline.setValue(index)
+        count = len(self._frames)
+        self.frame_label.setText(f"{index+1} / {count}" if count else "—")
+
     def _get_params(self) -> dict:
         """获取当前参数"""
         axis_map = {"Y轴 (水平旋转)": "y", "X轴 (垂直旋转)": "x", "Z轴 (滚动)": "z"}
@@ -856,10 +895,7 @@ class AGICameraPanel(QWidget):
         self.import_mask_btn.setEnabled(image is not None)
         self.alpha_btn.setEnabled(alpha is not None)
         self._on_clear_selection()
-        self._on_stop_clicked()
         self.set_animation([])
-        self.preview.clear()
-        self._mesh = None
 
     def showEvent(self, event):
         """面板显示事件"""
@@ -868,13 +904,13 @@ class AGICameraPanel(QWidget):
         if hasattr(self, '_pending_image') and self._pending_image is not None:
             self.image_view._update_display()
 
-    def set_mesh(self, mesh: Mesh3D):
+    def set_mesh(self, mesh: Mesh3D, preview=None):
         """设置3D网格"""
-        self._on_stop_clicked()
-        self._frames = []
-        self._mesh = mesh
-        # 显示一个静态预览 (使用简单投影)
-        if mesh is not None:
+        self.set_animation([], mesh=mesh)
+        if preview is not None:
+            self.preview.set_frames([preview])
+            self.save_frame_btn.setEnabled(True)
+        elif mesh is not None:
             self._show_mesh_preview(mesh)
 
     def _show_mesh_preview(self, mesh: Mesh3D):
@@ -893,9 +929,22 @@ class AGICameraPanel(QWidget):
 
         self.preview.set_frames([frame])
 
-    def set_animation(self, frames: List[np.ndarray]):
-        """设置动画帧"""
+    def set_animation(self, frames: List[np.ndarray], *, mesh=None, axis="y"):
+        """Commit frames and their exact source mesh together, only after a successful render."""
+        self.play_btn.setChecked(False)
+        self.play_btn.setText("播放")
         self._frames = frames
+        self._mesh = mesh
+        self._animation_axis = axis
+        with QSignalBlocker(self.timeline):
+            self.timeline.setRange(0, max(0, len(frames) - 1))
+        self._frame_changed(0)
+        for button in (self.timeline, self.play_btn, self.stop_btn):
+            button.setEnabled(len(frames) > 1)
+        for button in (self.save_frame_btn, self.export_video_btn, self.export_gif_btn):
+            button.setEnabled(bool(frames))
+        self.export_model_btn.setEnabled(mesh is not None)
+        self.export_rotation_btn.setEnabled(mesh is not None)
         self.preview.set_frames(frames)
 
     def get_current_mesh(self) -> Optional[Mesh3D]:
@@ -915,15 +964,26 @@ class AGICameraPanel(QWidget):
     def _export_gif(self):
         self._choose_export("GIF (*.gif)")
 
+    def _save_frame(self):
+        self._scrub(self.preview.index)
+        self._choose_export("PNG (*.png)", single=True)
+
+    def _export_rotation(self):
+        params = self._get_params()
+        axis = self._animation_axis if self._frames else params["axis"]
+        count = len(self._frames) or params["frames"]
+        self.export_rotation_requested.emit((axis, count / self.fps_spin.value()))
+
     def _export_video(self):
         self._choose_export("MP4 (*.mp4);;AVI (*.avi)")
 
-    def _choose_export(self, filters):
+    def _choose_export(self, filters, *, single=False):
         from PySide6.QtWidgets import QMessageBox
-        if not self._frames:
+        if self.preview.current_frame is None or (not single and not self._frames):
             QMessageBox.information(self, "导出动画", "请先生成动画")
             return
-        path, selected = QFileDialog.getSaveFileName(self, "导出动画", "", filters)
+        title = "保存此帧" if single else "导出动画"
+        path, selected = QFileDialog.getSaveFileName(self, title, "", filters)
         if path:
             if not Path(path).suffix:
                 path += selected.split("*")[1].rstrip(")")
@@ -931,7 +991,11 @@ class AGICameraPanel(QWidget):
                     self, "覆盖文件", f"{path} 已存在，是否覆盖？"
                 ) != QMessageBox.Yes:
                     return
-            self.export_animation_requested.emit(self._frames, path, self.fps_spin.value())
+            if f"(*{Path(path).suffix.lower()})" not in filters:
+                QMessageBox.warning(self, title, f"请选择支持的格式 {filters}")
+                return
+            frames = [self.preview.current_frame] if single else self._frames
+            self.export_animation_requested.emit(frames, path, self.fps_spin.value())
 
     def _on_add_views(self):
         """添加多视角图片"""

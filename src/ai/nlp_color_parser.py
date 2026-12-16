@@ -195,23 +195,21 @@ class NLPColorParser:
         '鲜艳度': 'vibrance',
     }
 
-    def __init__(self, use_llm: bool = True, llm_config: Optional[Dict[str, Any]] = None):
-        """
-        初始化解析器
-
-        Args:
-            use_llm: 是否使用大模型分析（推荐）
-            llm_config: 大模型配置，例如：
-                {"provider": "openai", "api_key": "sk-xxx", "model": "gpt-3.5-turbo"}
-                或 {"provider": "ollama", "model": "qwen2.5:7b"}
-        """
+    def __init__(
+        self, use_llm: bool = True, llm_config: Optional[Dict[str, Any]] = None,
+        *, require_llm=False, use_semantic=True,
+    ):
+        """Load no weights on construction. Explicit Qwen mode requires a verified model."""
         self._encoder_lock = RLock()
         self._text_encoder = None
-        self._encoder_ready = not models_enabled()
+        self._encoder_ready = not models_enabled() or not use_semantic
         self._style_cache = None
         self.use_llm = use_llm and models_enabled()
+        self.require_llm = require_llm
+        self.last_backend = "规则"
         self.llm_analyzer = None
-
+        if require_llm and not self.use_llm:
+            raise RuntimeError("本次启动已停用 AI 模型")
         if self.use_llm:
             self._init_llm_analyzer(llm_config or {})
 
@@ -247,197 +245,129 @@ class NLPColorParser:
             print(f"警告: 无法加载文本编码器: {e}")
             self.text_encoder = None
 
-    def _init_llm_analyzer(self, llm_config: Dict[str, Any]):
-        """初始化本地大模型分析器"""
-        try:
-            from .async_llm_analyzer import AsyncLLMColorAnalyzer
-            from .local_llm_analyzer import LocalLLMColorAnalyzer
+    def _init_llm_analyzer(self, config):
+        from .async_llm_analyzer import AsyncLLMColorAnalyzer
+        from .local_llm_analyzer import LocalLLMColorAnalyzer, QWEN_REPO
 
-            model_name = llm_config.get('model_name', 'Qwen/Qwen2.5-1.5B-Instruct')
-            device = llm_config.get('device', 'auto')
+        local = LocalLLMColorAnalyzer(
+            model_name=config.get("model_name", QWEN_REPO),
+            device=config.get("device", "auto"),
+            quantization_config=config.get("quantization"),
+            max_memory=config.get("max_memory"),
+            offload_folder=config.get("offload_folder"),
+            lazy=True,
+            standard_only=self.require_llm,
+        )
+        self.llm_analyzer = AsyncLLMColorAnalyzer(local)
 
-            # 创建本地分析器
-            local_analyzer = LocalLLMColorAnalyzer(
-                model_name=model_name,
-                device=device,
-                quantization_config=llm_config.get("quantization"),
-                max_memory=llm_config.get("max_memory"),
-                offload_folder=llm_config.get("offload_folder"),
-            )
+    def unload(self):
+        """Release cached weights before switching mode or starting a diagnostic."""
+        if self.llm_analyzer is not None:
+            self.llm_analyzer.unload()
+        self.text_encoder = None
 
-            # 用异步包装器包装
-            self.llm_analyzer = AsyncLLMColorAnalyzer(local_analyzer)
+    def _use_language_model(self, text):
+        # Keep named, directional commands predictable without a large model
+        # load in automatic mode. Explicit Qwen requests always run inference.
+        return (
+            self.use_llm and self.llm_analyzer is not None
+            and (self.require_llm or not self._parse_adjustments(text))
+        )
 
-            if self.llm_analyzer:
-                print(f"✓ 本地大模型已启用（异步模式）: {model_name}")
-            else:
-                print("✗ 本地模型初始化失败，将使用传统关键词匹配")
-                self.use_llm = False
+    def _language_result(self, result):
+        from .local_llm_analyzer import checked_result
 
-        except Exception as e:
-            print(f"警告: 无法初始化本地大模型: {e}")
-            print("  将使用传统关键词匹配")
-            self.llm_analyzer = None
-            self.use_llm = False
+        result = checked_result(result)
+        device = getattr(self.llm_analyzer, "device", None)
+        self.last_backend = "Qwen 2.5" if self.require_llm else "本地语言模型"
+        if isinstance(device, str):
+            self.last_backend += f" / {device.upper()}"
+        return ColorGradingParams.from_dict(result["parameters"])
 
-    def parse(self, text: str, reference_params: Optional[ColorGradingParams] = None) -> ColorGradingParams:
-        """
-        解析自然语言描述生成调色参数
+    def _fallback(self, text, error):
+        logging.getLogger(__name__).warning("本地语言模型未完成分析，改用本地匹配：%s", error)
+        params = self._traditional_parse(text.lower().strip(), text)
+        self.last_backend = f"语言模型不可用，已使用{self.last_backend}"
+        return params
 
-        Args:
-            text: 用户输入的自然语言描述
-            reference_params: 参考图像的调色参数(用于"复刻"类请求)
-
-        Returns:
-            ColorGradingParams: 生成的调色参数
-        """
-        params = ColorGradingParams()
-        original_text = text
+    def parse(
+        self, text: str, reference_params: Optional[ColorGradingParams] = None,
+        *, cancelled=None,
+    ) -> ColorGradingParams:
+        """Resolve one command, distinguishing a valid no-op from failed inference."""
         text_lower = text.lower().strip()
-
-        print(f"[调色指令] 处理: {original_text}")
-
-        # 检测是否是复刻请求
-        if self._is_reference_request(text_lower) and reference_params:
-            params = self._merge_params(params, reference_params)
-            return params
-
-        # 优先使用大模型分析
-        if self.use_llm and self.llm_analyzer:
+        if cancelled is not None and cancelled():
+            raise InterruptedError()
+        if reference_params and self._is_reference_request(text_lower):
+            self.last_backend = "参考图"
+            return self._merge_params(ColorGradingParams(), reference_params)
+        if self._use_language_model(text_lower):
             try:
-                result = self.llm_analyzer.analyze_sync(original_text)
-
-                if result.get("is_color_related", False):
-                    print(f"[LLM分析] {result.get('reasoning', '无推理信息')}")
-
-                    # 将LLM返回的参数合并到params
-                    llm_params = result.get("parameters", {})
-                    if llm_params:
-                        params = self._merge_params(params, llm_params)
-                        print(f"[LLM分析] 参数: {self._format_params(params)}")
-                        return params
+                if cancelled is None:
+                    result = self.llm_analyzer.analyze_sync(text)
                 else:
-                    print(f"[LLM分析] 非调色指令: {result.get('reasoning', '')}")
-                    # 返回默认参数
-                    return params
-
-            except Exception as e:
-                print(f"[LLM分析] 失败: {e}，回退到传统匹配")
-
-        return self._traditional_parse(text_lower, original_text)
+                    result = self.llm_analyzer.analyze_sync(text, cancelled=cancelled)
+                return self._language_result(result)
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                if self.require_llm:
+                    raise
+                return self._fallback(text, exc)
+        return self._traditional_parse(text_lower, text)
 
     def parse_async(
         self,
         text: str,
         on_success: Callable[[ColorGradingParams], None],
         on_error: Optional[Callable[[str], None]] = None,
-        reference_params: Optional[ColorGradingParams] = None
+        reference_params: Optional[ColorGradingParams] = None,
     ):
-        """
-        异步解析自然语言描述生成调色参数（使用LLM）
-
-        Args:
-            text: 用户输入的自然语言描述
-            on_success: 成功回调，接收ColorGradingParams
-            on_error: 错误回调，接收错误信息
-            reference_params: 参考图像的调色参数(用于"复刻"类请求)
-        """
-        original_text = text
+        """Share validation and fallback semantics with the desktop worker."""
         text_lower = text.lower().strip()
-
-        print(f"[调色指令] 异步处理: {original_text}")
-
-        # 检测是否是复刻请求
-        if self._is_reference_request(text_lower) and reference_params:
-            params = ColorGradingParams()
-            params = self._merge_params(params, reference_params)
-            on_success(params)
+        if (reference_params and self._is_reference_request(text_lower)) or not self._use_language_model(text_lower):
+            on_success(self.parse(text, reference_params))
             return
 
-        # 如果没有启用LLM，回退到同步传统匹配
-        if not self.use_llm or not self.llm_analyzer:
-            params = self._traditional_parse(text_lower, original_text)
-            on_success(params)
-            return
-
-        # 使用异步LLM分析
-        def handle_llm_success(result: Dict[str, Any]):
-            """LLM分析成功回调"""
-            try:
-                if result.get("is_color_related", False):
-                    print(f"[LLM分析] {result.get('reasoning', '无推理信息')}")
-
-                    # 将LLM返回的参数合并到params
-                    llm_params = result.get("parameters", {})
-                    if llm_params:
-                        params = ColorGradingParams()
-                        params = self._merge_params(params, llm_params)
-                        print(f"[LLM分析] 参数: {self._format_params(params)}")
-                        on_success(params)
-                    else:
-                        on_success(ColorGradingParams())
-                else:
-                    print(f"[LLM分析] 非调色指令: {result.get('reasoning', '')}")
-                    # 返回默认参数
-                    on_success(ColorGradingParams())
-
-            except Exception as e:
-                error_msg = f"[LLM分析] 结果处理失败: {e}"
-                print(error_msg)
+        def failed(message):
+            if self.require_llm:
                 if on_error:
-                    on_error(error_msg)
+                    on_error(str(message))
                 else:
-                    # 回退到传统匹配
-                    params = self._traditional_parse(text_lower, original_text)
-                    on_success(params)
+                    logging.getLogger(__name__).warning("语言模型分析失败：%s", message)
+                return
+            on_success(self._fallback(text, message))
 
-        def handle_llm_error(error_msg: str):
-            """LLM分析失败回调"""
-            print(f"[LLM分析] 失败: {error_msg}，回退到传统匹配")
-            params = self._traditional_parse(text_lower, original_text)
+        def finished(result):
+            try:
+                params = self._language_result(result)
+            except (ValueError, TypeError) as exc:
+                failed(exc)
+                return
             on_success(params)
 
-        # 启动异步分析
-        self.llm_analyzer.analyze_async(
-            original_text,
-            on_success=handle_llm_success,
-            on_error=handle_llm_error
-        )
+        return self.llm_analyzer.analyze_async(text, on_success=finished, on_error=failed)
 
     def _traditional_parse(self, text_lower: str, original_text: str) -> ColorGradingParams:
         """传统的关键词和语义匹配解析"""
         params = ColorGradingParams()
+        self.last_backend = "规则"
 
         style = self._parse_style_keywords(text_lower)
         adjustments = self._parse_adjustments(text_lower)
         if not style and not adjustments:
             style = self._semantic_style_match(text_lower)
+            if style:
+                self.last_backend = "MiniLM"
         params = self._merge_params(params, style)
         params = self._intelligent_inference(original_text, params)
         params = self._apply_intensity_modifiers(text_lower, params)
         # An explicit direction takes precedence over an inferred style.
         params = self._merge_params(params, adjustments)
 
-        print(f"[传统匹配] 参数: {self._format_params(params)}")
-
         return params
 
-    def _format_params(self, params: ColorGradingParams) -> str:
-        """格式化参数用于日志输出"""
-        return (f"曝光={params.exposure:.2f}, 对比度={params.contrast:.2f}, "
-                f"色温={params.temperature:.0f}, 饱和度={params.saturation:.2f}")
-    
-    def _is_default_params(self, params: ColorGradingParams) -> bool:
-        """检查参数是否为默认值"""
-        default = ColorGradingParams()
-        return (
-            params.exposure == default.exposure and
-            params.contrast == default.contrast and
-            params.temperature == default.temperature and
-            params.saturation == default.saturation and
-            params.vibrance == default.vibrance
-        )
-    
+
     def _style_scores(self, text: str) -> List[Tuple[str, float]]:
         """Return cosine scores and cache only the fixed style vocabulary."""
         if not text.strip() or not self.COLOR_KEYWORDS:

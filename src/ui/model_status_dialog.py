@@ -47,7 +47,7 @@ class ModelStatusDialog(QDialog):
         title.setStyleSheet("color: #77d5ff; font-size: 15px; font-weight: 600;")
         root.addWidget(title)
         hint = QLabel(
-            "文件检查只读取下方目录。实测使用合成图，耗时包含加载。缺少权重时仍可使用手绘选区、GrabCut 和基础调色。"
+            "文件检查只读取下方目录。实测使用合成图或固定短语，耗时包含加载。缺少权重时仍可使用手绘选区、GrabCut 和基础调色。"
         )
         if not enabled:
             title.setText(f"AI 模型已停用    ·    {mode}")
@@ -169,7 +169,11 @@ class ModelStatusDialog(QDialog):
         self.optional_btn.setEnabled(
             self._models_enabled and row["state"] == "verified"
         )
-        self.optional_btn.setToolTip("只测试选中的可选模型，不会自动下载")
+        self.optional_btn.setToolTip(
+            "用两条固定描述检查冷暖方向，约需数 GB 内存，不会打开照片或下载文件"
+            if row["key"] == "qwen"
+            else "使用合成图验证 SAM 2，不会自动下载"
+        )
         detail = row["detail"]
         if row["missing_packages"]:
             detail += "。缺少依赖 " + ", ".join(row["missing_packages"])
@@ -180,6 +184,10 @@ class ModelStatusDialog(QDialog):
                 detail += f" · {trial['dimensions']} 维 · 样本匹配 {trial['correct']}/2"
             if "circle_iou" in trial:
                 detail += f" · 交并比 {trial['circle_iou']:.4f}"
+            if "warm" in trial:
+                if "dtype" in trial:
+                    detail += f" · {trial['dtype']}"
+                detail += f" · 暖色温 {trial['warm']:+g} · 冷色温 {trial['cool']:+g}"
         self.details.setText(detail)
         self.copy_btn.setText("复制所选模型的安装命令")
         keys = "clip multilingual" if row["key"] == "multilingual" else row["key"]

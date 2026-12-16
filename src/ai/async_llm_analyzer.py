@@ -24,7 +24,9 @@ class AsyncLLMAnalysisThread(QThread):
     def run(self):
         """在后台线程中执行分析"""
         try:
-            result = self.llm_analyzer.analyze(self.description)
+            result = self.llm_analyzer.analyze(
+                self.description, cancelled=lambda: self._stop_requested
+            )
             if not self._stop_requested:
                 self.analysis_finished.emit(result)
         except Exception as e:
@@ -49,6 +51,13 @@ class AsyncLLMColorAnalyzer:
         self.llm_analyzer = llm_analyzer
         self._current_thread: Optional[AsyncLLMAnalysisThread] = None
         self._lock = threading.Lock()
+
+    @property
+    def device(self):
+        return self.llm_analyzer.device
+
+    def unload(self):
+        self.llm_analyzer.unload()
 
     def analyze_async(
         self,
@@ -80,7 +89,7 @@ class AsyncLLMColorAnalyzer:
             thread.start()
             return thread
 
-    def analyze_sync(self, description: str) -> Dict[str, Any]:
+    def analyze_sync(self, description: str, *, cancelled=None) -> Dict[str, Any]:
         """
         同步分析（阻塞调用，用于兼容旧代码）
 
@@ -90,7 +99,9 @@ class AsyncLLMColorAnalyzer:
         Returns:
             分析结果
         """
-        return self.llm_analyzer.analyze(description)
+        if cancelled is None:
+            return self.llm_analyzer.analyze(description)
+        return self.llm_analyzer.analyze(description, cancelled=cancelled)
 
     def cancel_current(self):
         """取消当前正在进行的分析"""

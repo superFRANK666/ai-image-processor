@@ -139,6 +139,7 @@ class MainWindow(QMainWindow):
         self.model_manager.register_model("color_engine", self._create_color_engine)
 
         # 注册 NLP 解析器
+        self._text_mode = "auto" if models_enabled() else "rules"
         self.model_manager.register_model("nlp_parser", self._create_nlp_parser)
 
         # 注册 AGI 相机
@@ -161,8 +162,10 @@ class MainWindow(QMainWindow):
         from ..core.config_loader import load_llm_config
         from ..ai import NLPColorParser
 
-        if not models_enabled():
-            return NLPColorParser(use_llm=False)
+        if self._text_mode == "rules" or not models_enabled():
+            return NLPColorParser(use_llm=False, use_semantic=False)
+        if self._text_mode == "qwen":
+            return NLPColorParser(use_llm=True, require_llm=True)
         llm_config = load_llm_config()
 
         if llm_config.get("enabled", False):
@@ -173,6 +176,17 @@ class MainWindow(QMainWindow):
         else:
             # 传统模式
             return NLPColorParser(use_llm=False)
+
+    def _release_parser(self):
+        parser = self.model_manager.get_model("nlp_parser")
+        if parser is not None:
+            parser.unload()
+        self.model_manager.unload_model("nlp_parser")
+
+    def _change_text_mode(self):
+        self._text_mode = self.color_panel.text_mode.currentData()
+        self._release_parser()
+        self.statusbar.showMessage(f"文字调色 · {self.color_panel.text_mode.currentText()}", 3000)
 
     def _create_agi_camera(self):
         """创建 AGI 相机实例"""
@@ -287,7 +301,7 @@ class MainWindow(QMainWindow):
 
         # AGI相机面板 - 添加滚动区域以支持更大的预览
         self.agi_panel = AGICameraPanel()
-        agi_scroll = QScrollArea()
+        self.agi_scroll = agi_scroll = QScrollArea()
         agi_scroll.setWidgetResizable(True)
         agi_scroll.setWidget(self.agi_panel)
         agi_scroll.viewport().installEventFilter(self.agi_panel)
@@ -481,6 +495,7 @@ class MainWindow(QMainWindow):
         # 调色面板信号
         self.color_panel.params_changed.connect(self.apply_color_grading)
         self.color_panel.text_input_submitted.connect(self.process_text_command)
+        self.color_panel.text_mode.currentIndexChanged.connect(self._change_text_mode)
         self.color_panel.find_similar_requested.connect(self.find_similar_images)
         self.color_panel.upload_reference_requested.connect(
             self.upload_and_apply_reference
@@ -504,6 +519,7 @@ class MainWindow(QMainWindow):
             self._on_generate_multiview_3d
         )
         self.agi_panel.export_3d_model_requested.connect(self.export_3d_model)
+        self.agi_panel.export_rotation_requested.connect(self.export_3d_model)
 
         self.library_panel.search_requested.connect(self.search_library)
         self.library_panel.rebuild_requested.connect(self.rebuild_library)
@@ -773,7 +789,7 @@ class MainWindow(QMainWindow):
         self.library_panel.setEnabled(False)
         self.statusbar.showMessage(f"正在{kind}…")
         self.cancel_btn.setEnabled(True)
-        self.cancel_btn.setVisible(total > 0)
+        self.cancel_btn.setVisible(total > 0 or kind == "分析调色指令")
         self.progress_bar.setRange(0, total)
         self.progress_bar.setValue(0)
         self.progress_bar.show()
@@ -829,25 +845,30 @@ class MainWindow(QMainWindow):
             return
         self._grade(lambda: params, "调色")
 
-    def _grade(self, resolve, kind):
+    def _grade(self, resolve, kind, *, source=None):
         original = self.original_image
 
         def process():
             from ..core.recipes import validate_params
 
             requested = resolve()
+            cancelled = QThread.currentThread().isInterruptionRequested
+            if cancelled():
+                raise InterruptedError()
             if requested is None:
                 return None
             params = validate_params(requested.to_dict())
-            return self._model("color_engine").apply_grading(original, params), params
+            engine = self._model("color_engine")
+            return engine.apply_grading(original, params, cancelled=cancelled), params
 
         def done(result):
+            note = f" · {source()}" if source is not None else ""
             if result is None:
-                self.statusbar.showMessage("未识别到调色调整，保留当前效果", 4500)
+                self.statusbar.showMessage(f"未识别到调色调整，保留当前效果{note}", 5000)
                 return
             self._remember()
             self._display(*result)
-            self.statusbar.showMessage("调色完成", 2000)
+            self.statusbar.showMessage(f"调色完成{note}", 5000 if note else 2000)
 
         self._start(process, done, kind)
 
@@ -856,8 +877,10 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "提示", "请先加载图像")
             return
 
+        source = "参考图"
+
         def parse():
-            parser = self._model("nlp_parser")
+            nonlocal source
             if "复刻" in text or "参考" in text:
                 query = text.replace("复刻", "").replace("参考", "").strip()
                 results = (
@@ -870,10 +893,12 @@ class MainWindow(QMainWindow):
                 return self._reference_params(results[0]["path"])
             from ..ai import ColorGradingParams
 
-            params = parser.parse(text)
+            parser = self._model("nlp_parser")
+            params = parser.parse(text, cancelled=QThread.currentThread().isInterruptionRequested)
+            source = parser.last_backend
             return None if params == ColorGradingParams() else params
 
-        self._grade(parse, "分析调色指令")
+        self._grade(parse, "分析调色指令", source=lambda: source)
 
     def _reference_params(self, path):
         image = imread_safe(path)
@@ -1003,94 +1028,124 @@ class MainWindow(QMainWindow):
         if image is None:
             QMessageBox.information(self, "提示", "请先打开图片")
             return
-        self._start(
-            lambda: self._model("agi_camera").capture_to_3d(
-                image, params.get("depth_scale", 0.5), params.get("resolution", 256)
-            ),
-            self._on_3d_generated,
-            "生成 3D 模型",
-        )
 
-    def _on_3d_generated(self, mesh):
-        """3D生成完成回调"""
-        self.progress_bar.hide()
-        self.agi_panel.set_mesh(mesh)
-        depth = self.model_manager.get_model("agi_camera").generator.depth_estimator
-        self.statusbar.showMessage(f"3D 模型已生成 · {depth.backend} / {depth.device.upper()}", 5000)
+        def run():
+            camera = self._model("agi_camera")
+            mesh = camera.capture_to_3d(
+                image, params.get("depth_scale", 0.5), params.get("resolution", 256)
+            )
+            worker = QThread.currentThread()
+            frame, = camera.renderer.render_rotation_frames(
+                mesh, 1, cancelled=worker.isInterruptionRequested
+            )
+            return mesh, frame
+
+        def done(result):
+            self.agi_panel.set_mesh(*result)
+            self.agi_scroll.ensureWidgetVisible(self.agi_panel.preview_group, 0, 6)
+            depth = self.model_manager.get_model("agi_camera").generator.depth_estimator
+            self.statusbar.showMessage(f"3D 模型已生成 · {depth.backend} / {depth.device.upper()}", 5000)
+
+        self._start(run, done, "生成 3D 模型", 1)
 
     def generate_animation(self, params):
-        image = self.current_image
-        if image is None:
+        if self.current_image is None:
             QMessageBox.information(self, "提示", "请先打开图片")
             return
-        self._start(
-            lambda: self._model("agi_camera").generate_demo_animation(
-                image,
-                num_frames=params["frames"],
-                rotation_axis=params["axis"],
-                depth_scale=params["depth_scale"],
-            ),
-            self._on_animation_generated,
-            "生成动画",
-        )
+        self._render_turntable(params, "生成动画")
 
-    def _on_animation_generated(self, frames):
-        """动画生成完成回调"""
-        self.progress_bar.hide()
-        if not frames:
-            QMessageBox.warning(self, "动画生成失败", "请重新选择物体并重试")
-            return
-        self.agi_panel.set_animation(frames)
-        self.statusbar.showMessage("动画生成完成", 3000)
+    def _render_turntable(self, params, kind, *, mask=None, paths=None):
+        image = self.current_image
+        count, axis = params.get("frames", 60), params.get("axis", "y")
+        depth, resolution = params.get("depth_scale", 0.7), params.get("resolution", 256)
+
+        def run():
+            camera = self._model("agi_camera")
+            worker = QThread.currentThread()
+            options = {
+                "num_frames": count,
+                "rotation_axis": axis,
+                "progress": worker.progress.emit,
+                "cancelled": worker.isInterruptionRequested,
+            }
+            if paths:
+                return camera.generate_multiview_3d(paths, depth, resolution, **options)
+            if mask is not None:
+                if camera.current_image is not image or camera.current_mask is not mask:
+                    camera.use_selection(image, mask)
+                mesh = camera.capture_object_3d(depth, resolution)
+            else:
+                mesh = camera.capture_to_3d(image, depth, resolution)
+            return mesh, camera.renderer.render_rotation_frames(mesh, **options)
+
+        def done(result):
+            mesh, frames = result
+            if not frames:
+                QMessageBox.warning(self, "动画生成失败", "请重新选择物体并重试")
+                return
+            self.agi_panel.set_animation(frames, mesh=mesh, axis=axis)
+            self.agi_scroll.ensureWidgetVisible(self.agi_panel.preview_group, 0, 6)
+            h, w = frames[0].shape[:2]
+            self.statusbar.showMessage(
+                f"已生成 {len(frames)} 帧 · {w} × {h} · {axis.upper()} 轴，可导出旋转模型", 5000
+            )
+
+        self._start(run, done, kind, count)
 
     def export_animation(self, frames, path, fps):
-        def run():
-            from ..ai import Animation3DRenderer
+        suffix = Path(path).suffix.lower()
 
-            renderer = Animation3DRenderer()
-            if path.lower().endswith(".gif"):
-                renderer.export_gif(frames, path, fps)
-            else:
-                renderer.export_video(frames, path, fps)
+        def run():
+            if suffix == ".png":
+                if len(frames) != 1 or not imwrite_safe(path, frames[0]):
+                    raise OSError("无法保存预览帧")
+                return
+            from ..utils.animation_io import save_gif, save_video
+
+            worker = QThread.currentThread()
+            save = save_gif if suffix == ".gif" else save_video
+            save(
+                frames, path, fps,
+                progress=worker.progress.emit,
+                cancelled=worker.isInterruptionRequested,
+            )
 
         self._start(
-            run,
-            lambda _: self.statusbar.showMessage(f"已导出 {path}", 3000),
-            "导出动画",
+            run, lambda _: self.statusbar.showMessage(f"已导出 {path}", 3000),
+            "保存此帧" if suffix == ".png" else "导出动画",
+            0 if suffix == ".png" else len(frames),
         )
 
-    def export_3d_model(self):
-        """导出3D模型"""
+    def export_3d_model(self, rotation=None):
         mesh = self.agi_panel.get_current_mesh()
         if mesh is None:
             QMessageBox.warning(self, "提示", "请先生成3D模型")
             return
+        title = "导出旋转模型" if rotation else "导出静态模型"
+        formats = "GLB (*.glb);;glTF (*.gltf)"
+        if not rotation:
+            formats = f"OBJ (*.obj);;{formats};;STL (*.stl)"
+        path, selected = QFileDialog.getSaveFileName(self, title, "", formats)
+        if not path:
+            return
+        if not Path(path).suffix:
+            path += selected.split("*")[1].rstrip(")")
+            if Path(path).exists() and QMessageBox.question(
+                self, "覆盖文件", f"{path} 已存在，是否覆盖？"
+            ) != QMessageBox.Yes:
+                return
+        ext = Path(path).suffix.lower()[1:]
+        if f"(*.{ext})" not in formats:
+            QMessageBox.warning(self, title, f"请选择支持的格式 {formats}")
+            return
 
-        file_path, selected = QFileDialog.getSaveFileName(
-            self,
-            "导出3D模型",
-            "",
-            "OBJ (*.obj);;GLTF (*.gltf);;GLB (*.glb);;STL (*.stl)",
-        )
-
-        if file_path:
-            ext = Path(file_path).suffix.lower()[1:]
-            if not ext:
-                ext = selected.split("*")[1].strip(".)")
-                file_path += "." + ext
-                if (
-                    Path(file_path).exists()
-                    and QMessageBox.question(
-                        self, "覆盖文件", f"{file_path} 已存在，是否覆盖？"
-                    )
-                    != QMessageBox.Yes
-                ):
-                    return
-            self._start(
-                lambda: self._model("agi_camera").export_3d_model(mesh, file_path, ext),
-                lambda _: self.statusbar.showMessage(f"已导出 {file_path}", 3000),
-                "导出模型",
+        def run():
+            self._model("agi_camera").export_3d_model(
+                mesh, path, ext, rotation=rotation,
+                cancelled=QThread.currentThread().isInterruptionRequested,
             )
+
+        self._start(run, lambda _: self.statusbar.showMessage(f"已导出 {path}", 3000), title)
 
     def _segment(self, method, *args):
         image = self.current_image
@@ -1211,40 +1266,18 @@ class MainWindow(QMainWindow):
             self.statusbar.showMessage("物体分割失败", 3000)
 
     def _on_generate_object_3d(self, params):
-        image, mask = self.current_image, self.agi_panel.selection
-        if image is None or mask is None:
+        mask = self.agi_panel.selection
+        if self.current_image is None or mask is None:
             self.statusbar.showMessage("请先在相机面板选择主体", 3000)
             return
-
-        def run():
-            camera = self._model("agi_camera")
-            camera.use_selection(image, mask)
-            return camera.generate_object_3d_animation(
-                num_frames=params["frames"],
-                rotation_axis=params["axis"],
-                depth_scale=params["depth_scale"],
-            )
-
-        self._start(run, self._on_animation_generated, "生成物体动画")
+        self._render_turntable(params, "生成物体动画", mask=mask)
 
     def _on_generate_multiview_3d(self, params):
         paths = list(dict.fromkeys(params.get("image_paths", [])))
         if len(paths) < 2:
             QMessageBox.warning(self, "提示", "请至少选择两张不同图片")
             return
-
-        def done(result):
-            mesh, frames = result
-            self.agi_panel.set_mesh(mesh)
-            self.agi_panel.set_animation(frames)
-
-        self._start(
-            lambda: self._model("agi_camera").generate_multiview_3d(
-                paths, params.get("depth_scale", 0.7), params.get("resolution", 256)
-            ),
-            done,
-            "多视角重建",
-        )
+        self._render_turntable(params, "多视角重建", paths=paths)
 
     def check_models(self, *, probe=False, encoders=False, optional=None, previous=None):
         from ..core.model_status import ENCODERS, MODELS, report
@@ -1253,6 +1286,9 @@ class MainWindow(QMainWindow):
 
         def inspect():
             worker = QThread.currentThread()
+            if optional == "qwen":
+                # Avoid holding two copies of the language model during a probe.
+                self._release_parser()
             return report(
                 probe_camera=probe,
                 probe_encoders=encoders,

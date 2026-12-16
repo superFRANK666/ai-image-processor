@@ -1,124 +1,22 @@
-# 本地大模型智能调色 - 快速开始
+# 本地文字调色
 
-## 一键配置（3步）
+有些指令只需要规则。打开照片，在调色面板选择 **仅规则**，输入「提高曝光，降低对比度」，点击「应用」。状态栏会显示使用的方式。想用一句场景描述探索配色时，可试用下面的可选模型。
 
-### 1. 安装依赖
+## 启用 Qwen
 
-```bash
-pip install transformers torch huggingface_hub
+在编辑器使用的 Python 环境中操作。安装前先备份模型目录中同名的自定义文件。完整权重和分词器约 2.89 GiB，运行时还需数 GiB 可用内存。
+
+```sh
+python -m pip install torch "transformers>=4.57,<5" safetensors
+python -m src.models --only qwen
+python -m src.models --probe qwen --json
 ```
 
-### 2. 下载模型
+下载中断后重复第二条命令。自检只读本机文件，检查 SHA-256，通过后执行两次生成。查看结果中的 `probe.state`、`device`、`warm` 和 `cool`。也可以打开「帮助 → 离线模型与设备」，选中 Qwen 2.5，点击实测按钮。
 
-```bash
-python scripts/download_all_models.py
-```
+1. 运行 `python main.py`，打开照片。在文字输入框旁选择 **Qwen**。这个选择只在当前会话生效，无需修改配置。
+2. 输入「像被黄昏的阳光照亮一样温暖」，点击「应用」。第一次会校验并加载模型。可以点击「取消」。读入大文件或迁移设备时可能需要等当前步骤完成。
+3. 查看状态栏中的方式与设备，对比画面并调整滑块。可以撤销，也可以把效果保存成[配方](BATCH_EXPORT.md)供多张照片使用。
+4. 切换到 **仅规则** 可释放语言模型。CPU 推理时想减少内存占用可用 `python main.py --cpu --low-memory` 启动。完全停用模型可用 `python main.py --low-memory --no-ai`。
 
-按提示选择模型（推荐选1：Qwen2.5-1.5B，约3GB）
-
-### 3. 创建配置
-
-```bash
-# Windows
-copy llm_config.example.json llm_config.json
-
-# Linux/Mac
-cp llm_config.example.json llm_config.json
-```
-
-### 4. 启动软件
-
-```bash
-python main.py
-```
-
-## 使用示例
-
-在调色面板输入任何描述：
-
-- 输入："太阳色" → 金黄暖色调
-- 输入："大海" → 蓝色冷色调
-- 输入："森林" → 绿色自然调
-- 输入："鱼香肉丝" → 自动识别为非调色指令
-
-## 功能特点
-
-✅ **完全本地运行** - 无需联网，无需API密钥
-✅ **隐私保护** - 数据不上传，完全离线
-✅ **智能理解** - 理解任何自然语言描述
-✅ **自动判断** - 识别非调色指令，避免误判
-✅ **轻量高效** - 1.5B参数模型，3-4GB显存即可
-
-## 系统要求
-
-**最低配置（CPU模式）：**
-- 内存：8GB以上
-- 磁盘：10GB可用空间
-- 响应时间：5-10秒
-
-**推荐配置（GPU模式）：**
-- GPU：NVIDIA显卡，4GB显存
-- 内存：8GB以上
-- 响应时间：1-2秒
-
-## 配置说明
-
-`llm_config.json` 配置文件：
-
-```json
-{
-  "enabled": true,                           // 启用LLM功能
-  "model_name": "Qwen/Qwen2.5-1.5B-Instruct", // 模型名称
-  "device": "auto",                          // auto=自动，cuda=GPU，cpu=CPU
-  "quantization": {                          // 量化配置 (推荐开启)
-      "enabled": true,
-      "bits": 4                              // 4-bit量化极省显存
-  }
-}
-```
-
-## 详细文档
-
-查看完整文档：[docs/LLM_COLOR_GUIDE.md](docs/LLM_COLOR_GUIDE.md)
-
-包含：
-- 详细安装步骤
-- 性能优化指南
-- 故障排除方法
-- 常见问题解答
-
-## 故障排除
-
-### 显存不足
-
-```json
-{
-  "device": "cpu"
-}
-```
-
-### 模型下载失败
-
-1. 检查网络连接
-2. 确保有足够磁盘空间
-3. 使用代理或镜像站
-
-### 禁用LLM
-
-```json
-{
-  "enabled": false
-}
-```
-
-或删除 `llm_config.json` 文件。
-
-## 技术栈
-
-- **模型**: Qwen2.5-1.5B-Instruct（阿里巴巴开源）
-- **框架**: Transformers + PyTorch
-- **推理**: 本地部署，支持GPU/CPU
-
-## License
-
-开源模型，可商用
+[三种方式和参数说明](LLM_COLOR_GUIDE.md) · [为自动模式启用本地模型](LLM_CONFIG_GUIDE.md) · [模型目录和离线检查](MODELS.md)
