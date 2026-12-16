@@ -130,7 +130,7 @@ def test_local_ui_swap_compare_and_export(app, editor, tmp_path, monkeypatch):
     editor._opened(source, str(tmp_path / "原片.png"))
     editor._use_selection(mask)
     panel = editor.agi_panel
-    assert panel.local_grade_btn.isEnabled()
+    assert panel.cutout_btn.isEnabled()
     recipe = ColorGradingParams(exposure=-0.5)
     editor.color_panel.recipes.store.save("半档", recipe)
     path = tmp_path / "调色.png"
@@ -179,8 +179,9 @@ def test_local_ui_swap_compare_and_export(app, editor, tmp_path, monkeypatch):
         return 0
 
     monkeypatch.setattr(editor, "_run_tool", inspect)
-    editor.open_cutout(local=True)
+    panel.effect.setCurrentIndex(panel.effect.findData("local"))
+    panel.cutout_btn.click()
     assert editor.current_image is source and not editor.isWindowModified()
     assert panel.selection is mask
     panel.clear_selection_btn.click()
-    assert not panel.local_grade_btn.isEnabled()
+    assert not panel.cutout_btn.isEnabled()

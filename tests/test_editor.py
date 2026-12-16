@@ -52,7 +52,7 @@ def test_latest_grade_and_history(app, editor):
     assert not editor._history_stack
     editor.redo()
     assert editor.current_image is result
-    editor.color_panel.reset_btn.click()
+    editor.reset_action.trigger()
     assert editor.current_image is original
     editor.undo()
     assert editor.current_image is result
@@ -229,7 +229,6 @@ def test_dirty_edits_survive_cancel_and_clear_after_save(
 @pytest.mark.parametrize("picker", [True, False])
 def test_dialog_search_ignores_stale_results(app, editor, db, monkeypatch, picker):
     from src.ui.image_picker_dialog import ImagePickerDialog
-    from src.ui.library_manager_dialog import LibraryManagerDialog
 
     running, release = threading.Event(), threading.Event()
 
@@ -242,15 +241,15 @@ def test_dialog_search_ignores_stale_results(app, editor, db, monkeypatch, picke
         ]
 
     monkeypatch.setattr(db, "search_by_text", search)
-    dialog = (ImagePickerDialog if picker else LibraryManagerDialog)(db)
+    dialog = ImagePickerDialog(db, multi_select=picker)
     dialog.show()
     accepted = []
     dialog.search.completed.connect(accepted.append)
-    dialog.search_input.setText("first")
-    dialog._on_search()
+    dialog.browser.search_input.setText("first")
+    dialog.browser._on_search()
     until(app, running.is_set)
-    dialog.search_input.setText("second")
-    dialog._on_search()
+    dialog.browser.search_input.setText("second")
+    dialog.browser._on_search()
     release.set()
     until(app, lambda: len(accepted) > 0)
     assert [row[0]["id"] for row in accepted] == ["second"]

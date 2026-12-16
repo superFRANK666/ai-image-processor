@@ -153,10 +153,9 @@ def test_selection_refinement_is_reused_by_camera_then_cleared(
     assert editor.thread is None
 
     def pos(x, y):
-        return QPoint(
-            view._offset_x + round(x * view._display_scale),
-            view._offset_y + round(y * view._display_scale),
-        )
+        target = view._target()
+        return QPoint(target.x() + round(x * target.width() / view._image.width()),
+                      target.y() + round(y * target.height() / view._image.height()))
 
     QTest.mousePress(view, Qt.LeftButton, pos=pos(10, 5))
     for xy in ((71, 5), (71, 40), (10, 40)):
@@ -166,7 +165,7 @@ def test_selection_refinement_is_reused_by_camera_then_cleared(
     camera = editor.model_manager.get_model("agi_camera")
     assert panel.cutout_btn.isEnabled()
     assert camera.current_mask[24, 40] == 255
-    assert view._image is editor.current_image and view._mask is camera.current_mask
+    assert view is editor.image_viewer.image_label and view._mask is camera.current_mask
     encode = Mock(wraps=camera.segmenter.set_image)
     monkeypatch.setattr(camera.segmenter, "set_image", encode)
     editor._on_object_path_selected([(10, 5), (70, 5), (70, 41), (10, 41)])
@@ -190,7 +189,7 @@ def test_selection_refinement_is_reused_by_camera_then_cleared(
     panel.cutout_btn.click()
     assert camera.current_mask[24, 40] == 0
     assert (
-        view._mask is camera.current_mask and panel.generate_object_3d_btn.isEnabled()
+        view._mask is camera.current_mask and panel.cutout_btn.isEnabled()
     )
     assert camera.get_selected_object_image().shape[2] == 4
     assert not editor.isWindowModified()
@@ -199,11 +198,12 @@ def test_selection_refinement_is_reused_by_camera_then_cleared(
     editor._on_object_path_selected([(0, 0), (30, 0), (30, 30)])
     until(app, lambda: editor.thread is None)
     assert camera.has_selection()
+    selection = panel.selection
     editor.apply_color_grading(ColorGradingParams(exposure=1))
     until(app, lambda: editor.thread is None)
-    assert not panel.cutout_btn.isEnabled()
+    assert panel.cutout_btn.isEnabled() and panel.selection is selection
     assert not camera.has_selection() and camera.segmenter.current_image is None
     editor.undo()
-    assert view._mask is None and not camera.has_selection()
+    assert view._mask is selection and not camera.has_selection()
     editor._opened(np.zeros((6, 4, 3), np.uint8), "new.png")
     assert camera.current_image is None and not panel._has_selection

@@ -166,7 +166,8 @@ def test_mask_import_and_apply_without_model(app, editor, tmp_path, monkeypatch)
     panel.alpha_btn.click()
     until(app, lambda: editor.thread is None)
     assert panel.selection is alpha
-    assert panel.cutout_btn.isEnabled() and panel.generate_object_3d_btn.isEnabled()
+    panel.source.setCurrentIndex(1)
+    assert panel.cutout_btn.isEnabled() and panel.generate_btn.isEnabled()
     assert editor.model_manager.get_model("agi_camera") is None
     panel.clear_selection_btn.click()
     assert panel.selection is None
@@ -224,7 +225,8 @@ def test_imported_mask_to_3d_then_segment_on_demand(app, editor, monkeypatch):
     monkeypatch.setattr(AGICamera, "capture_to_3d", capture)
     monkeypatch.setattr(Animation3DRenderer, "render_rotation_frames", render)
     monkeypatch.setattr(ObjectSegmenter, "_load_model", lambda self: None)
-    editor.agi_panel.generate_object_3d_btn.click()
+    editor.agi_panel.source.setCurrentIndex(1)
+    editor.agi_panel.generate_btn.click()
     until(app, lambda: editor.thread is None)
     camera = editor.model_manager.get_model("agi_camera")
     assert camera.current_mask is alpha

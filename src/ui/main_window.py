@@ -5,47 +5,39 @@ AI全模态影像处理软件主界面
 
 import sys
 from pathlib import Path
-from typing import Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
+
 import numpy as np
-
-# 导入中文路径安全的图像IO函数 (使用相对导入)
-from ..utils.image_io import imread as imread_safe, imwrite as imwrite_safe
-from ..utils.pixels import checked_selection, output_pixels, read_pixels, read_selection
-
+from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
-    QMainWindow,
-    QWidget,
-    QHBoxLayout,
-    QSplitter,
-    QTabWidget,
-    QToolBar,
-    QToolButton,
-    QStatusBar,
+    QApplication,
     QFileDialog,
+    QLabel,
+    QMainWindow,
     QMessageBox,
     QProgressBar,
-    QLabel,
-    QApplication,
-    QScrollArea,
     QPushButton,
+    QStatusBar,
+    QToolBar,
+    QToolButton,
 )
-from PySide6.QtCore import Qt, QThread, Signal, QSize, QTimer
-from PySide6.QtGui import QAction, QKeySequence
-
-from .image_viewer import ImageViewer
-from .history_menu import fill_history_menu
-from .color_grading_panel import ColorGradingPanel
-from .agi_camera_panel import AGICameraPanel
-from .image_library_panel import ImageLibraryPanel
-from .library_manager_dialog import LibraryManagerDialog
-from .image_picker_dialog import pick_images
-from .style_sheet import get_dark_style
 
 # 导入配置 (使用相对导入)
-from ..core.config import UI_CONFIG, SUPPORTED_FORMATS, IMAGE_INDEX_DIR, APP_VERSION
-from ..core.runtime import low_memory, models_enabled
+from ..core.config import APP_VERSION, IMAGE_INDEX_DIR, SUPPORTED_FORMATS, UI_CONFIG
 from ..core.history import EditStack, GradeStep
 from ..core.model_manager import ModelManager
+from ..core.runtime import low_memory, models_enabled
+
+# 导入中文路径安全的图像IO函数 (使用相对导入)
+from ..utils.image_io import imread as imread_safe
+from ..utils.image_io import imwrite as imwrite_safe
+from ..utils.pixels import checked_selection, output_pixels, read_pixels, read_selection
+from .export_menu import ExportMenu
+from .history_menu import fill_history_menu
+from .image_picker_dialog import pick_images
+from .style_sheet import get_dark_style
+from .workspaces import Workspace, Workspaces
 
 # 延迟导入 AI 模块（类型检查时导入,运行时延迟）
 if TYPE_CHECKING:
@@ -159,8 +151,8 @@ class MainWindow(QMainWindow):
 
     def _create_nlp_parser(self):
         """创建 NLP 解析器实例"""
-        from ..core.config_loader import load_llm_config
         from ..ai import NLPColorParser
+        from ..core.config_loader import load_llm_config
 
         if self._text_mode == "rules" or not models_enabled():
             return NLPColorParser(use_llm=False, use_semantic=False)
@@ -186,7 +178,9 @@ class MainWindow(QMainWindow):
     def _change_text_mode(self):
         self._text_mode = self.color_panel.text_mode.currentData()
         self._release_parser()
-        self.statusbar.showMessage(f"文字调色 · {self.color_panel.text_mode.currentText()}", 3000)
+        self.statusbar.showMessage(
+            f"文字调色 · {self.color_panel.text_mode.currentText()}", 3000
+        )
 
     def _create_agi_camera(self):
         """创建 AGI 相机实例"""
@@ -273,52 +267,21 @@ class MainWindow(QMainWindow):
         self.resize(*UI_CONFIG["default_size"])
         self.setMinimumSize(*UI_CONFIG["min_size"])
 
-        # 中央widget
-        central_widget = QWidget()
-        self.setCentralWidget(central_widget)
+        self.workspaces = pages = Workspaces()
+        self.setCentralWidget(pages)
+        self.tabs = pages.tabs
+        self.agi_panel = pages.agi_panel
+        self.agi_scroll = pages.agi_scroll
+        self.color_panel = pages.color_panel
+        self.library_panel = pages.library_panel
+        self.image_viewer = pages.image_viewer
+        self.tabs.currentChanged.connect(self._workspace_changed)
 
-        # 主布局
-        main_layout = QHBoxLayout(central_widget)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
-
-        # 分割器
-        splitter = QSplitter(Qt.Horizontal)
-        main_layout.addWidget(splitter)
-
-        # 左侧: 图像查看器
-        self.image_viewer = ImageViewer()
-        splitter.addWidget(self.image_viewer)
-
-        # 右侧: 功能面板
-        self.tabs = right_panel = QTabWidget()
-        right_panel.setMinimumWidth(450)  # 增大最小宽度以容纳更大的预览区域
-        right_panel.setMaximumWidth(600)  # 增大最大宽度
-
-        # 调色面板
-        self.color_panel = ColorGradingPanel()
-        right_panel.addTab(self.color_panel, "调色与曲线")
-
-        # AGI相机面板 - 添加滚动区域以支持更大的预览
-        self.agi_panel = AGICameraPanel()
-        self.agi_scroll = agi_scroll = QScrollArea()
-        agi_scroll.setWidgetResizable(True)
-        agi_scroll.setWidget(self.agi_panel)
-        agi_scroll.viewport().installEventFilter(self.agi_panel)
-        agi_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        agi_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        right_panel.addTab(agi_scroll, "AGI 相机 · 抠图与 3D")
-
-        # 图像库面板 (数据库延迟加载)
-        self.library_panel = ImageLibraryPanel()
-        right_panel.addTab(self.library_panel, "图像库")
-
-        splitter.addWidget(right_panel)
-
-        # 设置分割比例
-        splitter.setSizes([800, 500])
-
-        # 底部停靠窗口逻辑已移除
+    def _workspace_changed(self, index):
+        if index != Workspace.GRADE and self.compare_btn.isChecked():
+            self.compare_btn.setChecked(False)
+            self.toggle_compare(False)
+        self._update_actions()
 
     def _setup_menu(self):
         """设置菜单栏"""
@@ -327,7 +290,7 @@ class MainWindow(QMainWindow):
         # 文件菜单
         file_menu = menubar.addMenu("文件(&F)")
 
-        open_action = QAction("打开(&O)", self)
+        self.open_action = open_action = QAction("打开(&O)", self)
         open_action.setShortcut(QKeySequence.Open)
         open_action.triggered.connect(self.open_image)
         file_menu.addAction(open_action)
@@ -338,12 +301,12 @@ class MainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
-        save_action = QAction("保存(&S)", self)
+        self.save_action = save_action = QAction("保存(&S)", self)
         save_action.setShortcut(QKeySequence.Save)
         save_action.triggered.connect(self.save_image)
         file_menu.addAction(save_action)
 
-        save_as_action = QAction("另存为...", self)
+        self.save_as_action = save_as_action = QAction("另存为...", self)
         save_as_action.setShortcut(QKeySequence.SaveAs)
         save_as_action.triggered.connect(self.save_image_as)
         file_menu.addAction(save_as_action)
@@ -377,12 +340,21 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self.redo_action)
         self.history_menu = edit_menu.addMenu("历史记录")
         self.history_menu.aboutToShow.connect(self._show_history)
-        self._update_actions()
 
-        reset_action = QAction("重置", self)
+        self.reset_action = reset_action = QAction("恢复原图", self)
         reset_action.setShortcut("Ctrl+R")
         reset_action.triggered.connect(self.reset_image)
         edit_menu.addAction(reset_action)
+
+        edit_menu.addSeparator()
+        self.copy_action = edit_menu.addAction(
+            "复制调色参数", self.color_panel._copy_params
+        )
+        self.copy_action.setShortcut("Ctrl+Alt+C")
+        self.paste_action = edit_menu.addAction(
+            "粘贴调色参数", self.color_panel._paste_params
+        )
+        self.paste_action.setShortcut("Ctrl+Alt+V")
 
         # 视图菜单
         view_menu = menubar.addMenu("视图(&V)")
@@ -404,9 +376,43 @@ class MainWindow(QMainWindow):
 
         view_menu.addSeparator()
 
-        manage_library_action = QAction("管理图像库...", self)
+        view_menu.addAction(
+            "切换导航栏",
+            lambda: self.workspaces.navigation.setVisible(
+                self.workspaces.navigation.isHidden()
+            ),
+        ).setShortcut("Ctrl+Alt+1")
+        self.panel_action = view_menu.addAction(
+            "切换参数面板", lambda: self.tabs.setVisible(self.tabs.isHidden())
+        )
+        self.panel_action.setShortcut("Ctrl+Alt+2")
+        manage_library_action = QAction("图库", self)
         manage_library_action.triggered.connect(self.open_library_manager)
         view_menu.addAction(manage_library_action)
+
+        self.settings_menu = menubar.addMenu("模型设置")
+        # Keep the QAction wrappers alive when accessing native submenus through PySide.
+        self.model_actions = []
+        for title, combo in (
+            ("文字调色", self.color_panel.text_mode),
+            ("主体识别", self.agi_panel.segment_backend),
+        ):
+            menu = self.settings_menu.addMenu(title)
+            self.model_actions.append(menu.menuAction())
+            group = QActionGroup(menu)
+            menu.setEnabled(combo.isEnabled())
+            for index in range(combo.count()):
+                action = menu.addAction(combo.itemText(index))
+                action.setCheckable(True)
+                action.setToolTip(combo.toolTip())
+                action.setChecked(index == combo.currentIndex())
+                action.triggered.connect(
+                    lambda checked, i=index, box=combo: box.setCurrentIndex(i)
+                )
+                group.addAction(action)
+            combo.currentIndexChanged.connect(
+                lambda i, items=group: items.actions()[i].setChecked(True)
+            )
 
         # 帮助菜单
         help_menu = menubar.addMenu("帮助(&H)")
@@ -424,17 +430,10 @@ class MainWindow(QMainWindow):
         toolbar.setMovable(False)
         self.addToolBar(toolbar)
 
-        # 打开文件
-        open_btn = QAction("打开", self)
-        open_btn.setToolTip("打开图像 (Ctrl+O)")
-        open_btn.triggered.connect(self.open_image)
-        toolbar.addAction(open_btn)
-
-        # 保存
-        save_btn = QAction("保存", self)
-        save_btn.setToolTip("保存图像 (Ctrl+S)")
-        save_btn.triggered.connect(self.save_image)
-        toolbar.addAction(save_btn)
+        self.open_action.setIconText("打开")
+        self.save_action.setIconText("保存")
+        toolbar.addAction(self.open_action)
+        toolbar.addAction(self.save_action)
         toolbar.addAction(self.batch_action)
 
         toolbar.addSeparator()
@@ -449,22 +448,28 @@ class MainWindow(QMainWindow):
         self.history_btn.setMenu(self.history_menu)
         toolbar.addWidget(self.history_btn)
 
-        # 重置
-        reset_btn = QAction("重置", self)
-        reset_btn.setToolTip("重置到原始图像 (Ctrl+R)")
-        reset_btn.triggered.connect(self.reset_image)
-        toolbar.addAction(reset_btn)
-
+        toolbar.addAction(self.reset_action)
         toolbar.addSeparator()
-
-        # 对比视图
         compare_btn = QAction("对比", self)
         compare_btn.setCheckable(True)
         compare_btn.setToolTip("显示前后对比")
         compare_btn.triggered.connect(self.toggle_compare)
         toolbar.addAction(compare_btn)
         self.compare_btn = compare_btn
-        self.image_actions = [compare_btn, save_btn, reset_btn]
+        self.export_menu = menu = ExportMenu(self)
+        self.export_button = export = QToolButton()
+        export.setText("导出")
+        export.setPopupMode(QToolButton.InstantPopup)
+        export.setMenu(menu)
+        toolbar.addWidget(export)
+        menu.aboutToShow.connect(self._update_actions)
+        self.image_actions = [
+            self.save_action,
+            self.save_as_action,
+            self.reset_action,
+            self.copy_action,
+            self.paste_action,
+        ]
         self._update_actions()
 
     def _setup_statusbar(self):
@@ -474,10 +479,17 @@ class MainWindow(QMainWindow):
 
         # 图像信息标签
         self.image_info_label = QLabel("未加载图像")
-        self.statusbar.addWidget(self.image_info_label)
+        self.image_info_label.setTextFormat(Qt.PlainText)
+        self.image_info_label.setMinimumWidth(0)
+        self.statusbar.addWidget(self.image_info_label, 1)
+        self.statusbar.messageChanged.connect(
+            lambda message: self.image_info_label.setVisible(not message)
+        )
         if not models_enabled():
             badge = QLabel("AI 模型已停用")
-            badge.setToolTip("本次使用规则调色、传统分割和画面筛选。常规启动即可恢复模型。")
+            badge.setToolTip(
+                "本次使用规则调色、传统分割和画面筛选。常规启动即可恢复模型。"
+            )
             self.statusbar.addPermanentWidget(badge)
 
         # 进度条
@@ -509,11 +521,14 @@ class MainWindow(QMainWindow):
         self.agi_panel.object_box_selected.connect(self._on_object_box_selected)
         self.agi_panel.object_path_selected.connect(self._on_object_path_selected)
         self.agi_panel.candidate_requested.connect(self._switch_candidate)
-        self.agi_panel.cutout_requested.connect(self.open_cutout)
-        self.agi_panel.local_grade_requested.connect(lambda: self.open_cutout(local=True))
+        self.agi_panel.cutout_requested.connect(
+            lambda: self.open_cutout(mode=self.agi_panel.effect.currentData())
+        )
         self.agi_panel.import_mask_requested.connect(self._import_mask)
         self.agi_panel.alpha_requested.connect(self._select_alpha)
         self.agi_panel.selection_cleared.connect(self._clear_selection)
+        self.agi_panel.pixels_changed.connect(self._release_camera_input)
+        self.agi_panel.selection_changed.connect(self._update_actions)
         self.agi_panel.generate_object_3d_requested.connect(self._on_generate_object_3d)
         self.agi_panel.generate_multiview_3d_requested.connect(
             self._on_generate_multiview_3d
@@ -523,8 +538,9 @@ class MainWindow(QMainWindow):
 
         self.library_panel.search_requested.connect(self.search_library)
         self.library_panel.rebuild_requested.connect(self.rebuild_library)
-        self.color_panel.reset_requested.connect(self.reset_image)
         self.library_panel.image_selected.connect(self.load_image)
+        self.library_panel.reference_requested.connect(self.apply_library_reference)
+        self.library_panel.batch_requested.connect(self.batch_export)
         self.library_panel.import_requested.connect(self.import_images)
 
     def open_image(self):
@@ -582,12 +598,21 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
 
     def _may_discard(self):
-        if not self.isWindowModified() and not self.color_panel._debounce_timer.isActive():
+        if (
+            not self.isWindowModified()
+            and not self.color_panel._debounce_timer.isActive()
+        ):
             return True
-        return QMessageBox.question(
-            self, "尚未保存", "当前图片有未保存的调整。要放弃这些调整吗？",
-            QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel
-        ) == QMessageBox.Discard
+        return (
+            QMessageBox.question(
+                self,
+                "尚未保存",
+                "当前图片有未保存的调整。要放弃这些调整吗？",
+                QMessageBox.Discard | QMessageBox.Cancel,
+                QMessageBox.Cancel,
+            )
+            == QMessageBox.Discard
+        )
 
     def load_image(self, file_path):
         if not self._idle() or not self._may_discard():
@@ -611,7 +636,8 @@ class MainWindow(QMainWindow):
         self._saved_params = None
         self._history_stack.clear()
         self._redo_stack.clear()
-        self._display(image, None)
+        self.tabs.setCurrentIndex(Workspace.GRADE)
+        self._display(image, None, new_document=True)
         self.image_viewer.fit_to_view()
         self.color_panel.set_reference_status("", True)
         self._update_info()
@@ -619,9 +645,11 @@ class MainWindow(QMainWindow):
     def _update_info(self):
         h, w = self.current_image.shape[:2]
         suffix = " · 透明通道" if self.current_alpha is not None else ""
-        self.image_info_label.setText(f"{Path(self.current_file_path).name} | {w}×{h}{suffix}")
+        self.image_info_label.setText(
+            f"{Path(self.current_file_path).name} | {w}×{h}{suffix}"
+        )
 
-    def _display(self, image, params):
+    def _display(self, image, params, *, new_document=False):
         self.current_image = image
         self.setWindowModified(self._saved_params != params)
         self.color_panel.setEnabled(True)
@@ -630,7 +658,10 @@ class MainWindow(QMainWindow):
         self.color_panel.tone.set_image(
             image, original=image is self.original_image, alpha=self.current_alpha
         )
-        self.agi_panel.set_image(image, self.current_alpha)
+        if new_document:
+            self.agi_panel.set_image(image, self.current_alpha)
+        else:
+            self.agi_panel.refresh_pixels(image)
         if params is None:
             self.color_panel.reset_params()
         else:
@@ -643,13 +674,13 @@ class MainWindow(QMainWindow):
         else:
             self.save_image_as()
 
-    def save_image_as(self):
+    def save_image_as(self, *, copy=False):
         if self.current_image is None:
             return
         jpeg = "JPEG 白底" if self.current_alpha is not None else "JPEG"
         path, selected = QFileDialog.getSaveFileName(
             self,
-            "另存为",
+            "导出图片副本" if copy else "另存为",
             "",
             f"PNG (*.png);;{jpeg} (*.jpg *.jpeg);;WebP (*.webp);;TIFF (*.tiff)",
         )
@@ -664,9 +695,12 @@ class MainWindow(QMainWindow):
                     != QMessageBox.Yes
                 ):
                     return
-            self._save(path)
+            if copy and Path(path).resolve() == Path(self.current_file_path).resolve():
+                QMessageBox.warning(self, "导出副本", "请使用与当前图片不同的文件名")
+                return
+            self._save(path, copy=copy)
 
-    def _save(self, path):
+    def _save(self, path, *, copy=False):
         image = self.current_image
         alpha = self.current_alpha
         ext = Path(path).suffix.lower()
@@ -677,6 +711,9 @@ class MainWindow(QMainWindow):
                     self, "保存失败", "请检查文件格式、写入权限和磁盘空间"
                 )
                 return
+            if copy:
+                self.statusbar.showMessage(f"已导出副本 {path}", 4000)
+                return
             self.current_file_path = path
             self._saved_params = self._current_params
             self.setWindowModified(False)
@@ -686,26 +723,41 @@ class MainWindow(QMainWindow):
             self.statusbar.showMessage(f"{message} {path}", 3000)
 
         self._start(
-            lambda: imwrite_safe(path, output_pixels(image, alpha, ext)), saved, "保存图片"
+            lambda: imwrite_safe(path, output_pixels(image, alpha, ext)),
+            saved,
+            "保存图片",
         )
 
     def _update_actions(self):
         idle = self.thread is None
         self.batch_action.setEnabled(idle)
-        for action in getattr(self, "image_actions", []):
-            action.setEnabled(idle and self.current_image is not None)
+        active = idle and self.current_image is not None
+        self.settings_menu.setEnabled(idle)
+        self.export_menu.setEnabled(idle)
+        self.export_button.setEnabled(idle)
+        self.export_menu.sync(active, self.agi_panel)
+        self.panel_action.setEnabled(self.tabs.currentIndex() != Workspace.LIBRARY)
+        self.open_action.setEnabled(idle)
+        for action in self.image_actions:
+            action.setEnabled(active)
+        self.compare_btn.setEnabled(
+            active and self.tabs.currentIndex() == Workspace.GRADE
+        )
         self.undo_action.setEnabled(idle and bool(self._history_stack))
         self.redo_action.setEnabled(idle and bool(self._redo_stack))
         available = idle and bool(self._history_stack or self._redo_stack)
         self.history_menu.setEnabled(available)
-        if hasattr(self, "history_btn"):
-            self.history_btn.setEnabled(available)
+        self.history_btn.setEnabled(available)
 
     def _show_history(self):
         fill_history_menu(
-            self.history_menu, self._history_stack, self._redo_stack,
-            self._current_params, self._saved_params,
-            self._jump_history, self._restore_saved,
+            self.history_menu,
+            self._history_stack,
+            self._redo_stack,
+            self._current_params,
+            self._saved_params,
+            self._jump_history,
+            self._restore_saved,
         )
 
     def _restore_saved(self):
@@ -741,8 +793,11 @@ class MainWindow(QMainWindow):
         else:
             original = self.original_image
             self._start(
-                lambda: self._model("color_engine").apply_grading(original, step.params),
-                restore, "恢复调色记录",
+                lambda: self._model("color_engine").apply_grading(
+                    original, step.params
+                ),
+                restore,
+                "恢复调色记录",
             )
 
     def undo(self):
@@ -761,7 +816,9 @@ class MainWindow(QMainWindow):
         """切换对比视图"""
         if checked and self.original_image is not None:
             # The viewer already owns the current side of the comparison.
-            self.image_viewer.set_compare_mode(self.original_image, None, self.current_alpha)
+            self.image_viewer.set_compare_mode(
+                self.original_image, None, self.current_alpha
+            )
         else:
             self.image_viewer.set_compare_mode(None, None)
 
@@ -786,6 +843,8 @@ class MainWindow(QMainWindow):
         self.color_panel._debounce_timer.stop()
         self.color_panel.setEnabled(kind == "调色")
         self.agi_panel.setEnabled(False)
+        self.agi_panel.subject.setEnabled(False)
+        self.agi_panel.image_view.setEnabled(False)
         self.library_panel.setEnabled(False)
         self.statusbar.showMessage(f"正在{kind}…")
         self.cancel_btn.setEnabled(True)
@@ -806,7 +865,13 @@ class MainWindow(QMainWindow):
         self.progress_bar.hide()
         self.cancel_btn.hide()
         self.statusbar.clearMessage()
-        for panel in (self.color_panel, self.agi_panel, self.library_panel):
+        for panel in (
+            self.color_panel,
+            self.agi_panel,
+            self.agi_panel.subject,
+            self.agi_panel.image_view,
+            self.library_panel,
+        ):
             panel.setEnabled(True)
         self.color_panel.setEnabled(self.current_image is not None)
         if self._closing:
@@ -814,7 +879,9 @@ class MainWindow(QMainWindow):
         if worker.cancelled:
             if worker.kind in ("导入图片", "重建索引"):
                 self.library_panel.refresh()
-                self.statusbar.showMessage("任务已取消，已处理的图片仍保留在图库中", 5000)
+                self.statusbar.showMessage(
+                    "任务已取消，已处理的图片仍保留在图库中", 5000
+                )
             else:
                 self.statusbar.showMessage("任务已取消", 3000)
             return
@@ -864,7 +931,9 @@ class MainWindow(QMainWindow):
         def done(result):
             note = f" · {source()}" if source is not None else ""
             if result is None:
-                self.statusbar.showMessage(f"未识别到调色调整，保留当前效果{note}", 5000)
+                self.statusbar.showMessage(
+                    f"未识别到调色调整，保留当前效果{note}", 5000
+                )
                 return
             self._remember()
             self._display(*result)
@@ -894,7 +963,9 @@ class MainWindow(QMainWindow):
             from ..ai import ColorGradingParams
 
             parser = self._model("nlp_parser")
-            params = parser.parse(text, cancelled=QThread.currentThread().isInterruptionRequested)
+            params = parser.parse(
+                text, cancelled=QThread.currentThread().isInterruptionRequested
+            )
             source = parser.last_backend
             return None if params == ColorGradingParams() else params
 
@@ -959,12 +1030,16 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "提示", "文件夹中没有支持的图像文件")
 
     def open_library_manager(self):
-        if self._idle() and self._library_ready():
-            dialog = LibraryManagerDialog(self.image_db, self)
-            dialog.import_requested.connect(self.import_images)
-            dialog.exec()
-            dialog.deleteLater()
-            self.library_panel.refresh()
+        self.tabs.setCurrentWidget(self.library_panel)
+        self._deferred_init()
+
+    def apply_library_reference(self, path):
+        if self.original_image is None:
+            self.statusbar.showMessage("请先打开要调色的图片", 4000)
+            return
+        if self._idle():
+            self.tabs.setCurrentIndex(Workspace.GRADE)
+            self._grade(lambda: self._reference_params(path), "提取参考色调")
 
     def search_library(self, text):
         if self._library_ready():
@@ -1003,8 +1078,8 @@ class MainWindow(QMainWindow):
             ), self.image_db.search_similar(image, top_k=10)
 
         def done(result):
-            from urllib.parse import quote
             from html import escape
+            from urllib.parse import quote
 
             summary, matches = result
             self.library_panel.show_search_results(matches)
@@ -1035,16 +1110,19 @@ class MainWindow(QMainWindow):
                 image, params.get("depth_scale", 0.5), params.get("resolution", 256)
             )
             worker = QThread.currentThread()
-            frame, = camera.renderer.render_rotation_frames(
+            (frame,) = camera.renderer.render_rotation_frames(
                 mesh, 1, cancelled=worker.isInterruptionRequested
             )
             return mesh, frame
 
         def done(result):
             self.agi_panel.set_mesh(*result)
+            self.tabs.setCurrentIndex(Workspace.STUDIO)
             self.agi_scroll.ensureWidgetVisible(self.agi_panel.preview_group, 0, 6)
             depth = self.model_manager.get_model("agi_camera").generator.depth_estimator
-            self.statusbar.showMessage(f"3D 模型已生成 · {depth.backend} / {depth.device.upper()}", 5000)
+            self.statusbar.showMessage(
+                f"3D 模型已生成 · {depth.backend} / {depth.device.upper()}", 5000
+            )
 
         self._start(run, done, "生成 3D 模型", 1)
 
@@ -1057,7 +1135,10 @@ class MainWindow(QMainWindow):
     def _render_turntable(self, params, kind, *, mask=None, paths=None):
         image = self.current_image
         count, axis = params.get("frames", 60), params.get("axis", "y")
-        depth, resolution = params.get("depth_scale", 0.7), params.get("resolution", 256)
+        depth, resolution = (
+            params.get("depth_scale", 0.7),
+            params.get("resolution", 256),
+        )
 
         def run():
             camera = self._model("agi_camera")
@@ -1084,10 +1165,12 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "动画生成失败", "请重新选择物体并重试")
                 return
             self.agi_panel.set_animation(frames, mesh=mesh, axis=axis)
+            self.tabs.setCurrentIndex(Workspace.STUDIO)
             self.agi_scroll.ensureWidgetVisible(self.agi_panel.preview_group, 0, 6)
             h, w = frames[0].shape[:2]
             self.statusbar.showMessage(
-                f"已生成 {len(frames)} 帧 · {w} × {h} · {axis.upper()} 轴，可导出旋转模型", 5000
+                f"已生成 {len(frames)} 帧 · {w} × {h} · {axis.upper()} 轴，可导出旋转模型",
+                5000,
             )
 
         self._start(run, done, kind, count)
@@ -1105,13 +1188,16 @@ class MainWindow(QMainWindow):
             worker = QThread.currentThread()
             save = save_gif if suffix == ".gif" else save_video
             save(
-                frames, path, fps,
+                frames,
+                path,
+                fps,
                 progress=worker.progress.emit,
                 cancelled=worker.isInterruptionRequested,
             )
 
         self._start(
-            run, lambda _: self.statusbar.showMessage(f"已导出 {path}", 3000),
+            run,
+            lambda _: self.statusbar.showMessage(f"已导出 {path}", 3000),
             "保存此帧" if suffix == ".png" else "导出动画",
             0 if suffix == ".png" else len(frames),
         )
@@ -1130,9 +1216,11 @@ class MainWindow(QMainWindow):
             return
         if not Path(path).suffix:
             path += selected.split("*")[1].rstrip(")")
-            if Path(path).exists() and QMessageBox.question(
-                self, "覆盖文件", f"{path} 已存在，是否覆盖？"
-            ) != QMessageBox.Yes:
+            if (
+                Path(path).exists()
+                and QMessageBox.question(self, "覆盖文件", f"{path} 已存在，是否覆盖？")
+                != QMessageBox.Yes
+            ):
                 return
         ext = Path(path).suffix.lower()[1:]
         if f"(*.{ext})" not in formats:
@@ -1141,11 +1229,16 @@ class MainWindow(QMainWindow):
 
         def run():
             self._model("agi_camera").export_3d_model(
-                mesh, path, ext, rotation=rotation,
+                mesh,
+                path,
+                ext,
+                rotation=rotation,
                 cancelled=QThread.currentThread().isInterruptionRequested,
             )
 
-        self._start(run, lambda _: self.statusbar.showMessage(f"已导出 {path}", 3000), title)
+        self._start(
+            run, lambda _: self.statusbar.showMessage(f"已导出 {path}", 3000), title
+        )
 
     def _segment(self, method, *args):
         image = self.current_image
@@ -1168,6 +1261,11 @@ class MainWindow(QMainWindow):
         if image is not None:
             self._start(run, self._on_segment_finished, "分割物体")
 
+    def _release_camera_input(self):
+        camera = self.model_manager.get_model("agi_camera")
+        if camera is not None:
+            camera.release_image()
+
     def _clear_selection(self):
         camera = self.model_manager.get_model("agi_camera")
         if camera is not None:
@@ -1180,17 +1278,23 @@ class MainWindow(QMainWindow):
         if self.current_image is None or not self._idle():
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "导入同尺寸蒙版", str(Path(self.current_file_path).parent),
+            self,
+            "导入同尺寸蒙版",
+            str(Path(self.current_file_path).parent),
             "图片 (*.png *.webp *.tiff *.tif *.bmp *.jpg *.jpeg)",
         )
         if path:
             shape = self.current_image.shape[:2]
-            self._start(lambda: read_selection(path, shape), self._use_selection, "导入蒙版")
+            self._start(
+                lambda: read_selection(path, shape), self._use_selection, "导入蒙版"
+            )
 
     def _select_alpha(self):
         alpha = self.current_alpha
         if alpha is not None:
-            self._start(lambda: checked_selection(alpha), self._use_selection, "读取透明通道")
+            self._start(
+                lambda: checked_selection(alpha), self._use_selection, "读取透明通道"
+            )
 
     def _use_selection(self, mask):
         camera = self.model_manager.get_model("agi_camera")
@@ -1200,22 +1304,27 @@ class MainWindow(QMainWindow):
         self.agi_panel.set_selection_result(True)
         self.statusbar.showMessage("已更新选区，可局部调色、抠图或生成 3D", 4000)
 
-    def open_cutout(self, *, local=False):
+    def open_cutout(self, *, local=False, mode=None):
         from .cutout_dialog import CutoutDialog
 
         if not self._idle():
             return
         mask = self.agi_panel.selection
         if self.current_image is None or mask is None:
-            self.statusbar.showMessage("请先在相机面板选择主体", 3000)
+            self.statusbar.showMessage("请先在「主体与背景」中选择主体", 3000)
             return
         dialog = CutoutDialog(
-            self.current_image, mask, self.current_file_path, self,
+            self.current_image,
+            mask,
+            self.current_file_path,
+            self,
             preserve_mask=self.agi_panel.preserve_mask,
             source_alpha=self.current_alpha,
             local=local,
             recipes=self.color_panel.recipes.store.load(),
         )
+        if mode is not None:
+            dialog.mode.setCurrentIndex(dialog.mode.findData(mode))
         if self._run_tool(dialog) and dialog.selection is not None:
             self._use_selection(dialog.selection)
 
@@ -1248,7 +1357,9 @@ class MainWindow(QMainWindow):
             device = segmenter.device if backend != "traditional" else "cpu"
             if backend == "traditional":
                 backend = "传统分割"
-            self.statusbar.showMessage(f"物体分割完成 · {backend} / {device.upper()}", 5000)
+            self.statusbar.showMessage(
+                f"物体分割完成 · {backend} / {device.upper()}", 5000
+            )
         else:
             self._on_segment_error("未找到主体，请在主体周围重新框选")
 
@@ -1268,7 +1379,7 @@ class MainWindow(QMainWindow):
     def _on_generate_object_3d(self, params):
         mask = self.agi_panel.selection
         if self.current_image is None or mask is None:
-            self.statusbar.showMessage("请先在相机面板选择主体", 3000)
+            self.statusbar.showMessage("请先在「主体与背景」中选择主体", 3000)
             return
         self._render_turntable(params, "生成物体动画", mask=mask)
 
@@ -1279,7 +1390,9 @@ class MainWindow(QMainWindow):
             return
         self._render_turntable(params, "多视角重建", paths=paths)
 
-    def check_models(self, *, probe=False, encoders=False, optional=None, previous=None):
+    def check_models(
+        self, *, probe=False, encoders=False, optional=None, previous=None
+    ):
         from ..core.model_status import ENCODERS, MODELS, report
         from ..utils.model_download import FILES
         from .model_status_dialog import ModelStatusDialog
@@ -1333,7 +1446,8 @@ class MainWindow(QMainWindow):
                 <li>一句话调色 - 自然语言智能调色</li>
                 <li>曲线与配方 - 保存效果，批量导出照片副本</li>
                 <li>图像特征检索 - 相似风格匹配</li>
-                <li>AGI 相机 - 主体抠图、局部调色、换背景与 3D 演示动画</li>
+                <li>主体与背景 · 抠图、局部调色与换背景</li>
+                <li>3D 创作 · 模型与旋转动画</li>
             </ul>
             <p>有本地模型时可使用语义检索和 AI 深度估计。</p>
             """,

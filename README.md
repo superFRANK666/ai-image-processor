@@ -14,6 +14,12 @@ The project is designed for local/offline usage after model download, with a PyS
 
 [主体抠图、局部调色与换背景](docs/CUTOUT.md) · [曲线、配方库与批量导出](docs/BATCH_EXPORT.md) · [按色搜图与语义调色](docs/LIBRARY.md) · [离线模型与设备自检](docs/MODELS.md) · [性能实测与设备选择](docs/PERFORMANCE.md) · [桌面编辑器审查](docs/EDITOR_REVIEW.md)
 
+## Desktop workspaces
+
+Use the left navigation to switch between **调色** (grading), **主体与背景** (selection and backgrounds), **3D 创作** (mesh and animation) and **图库** (library). The first two share a zoomable canvas. Scroll to zoom and drag with the middle button to pan. **视图** can hide either sidebar. Adjusting color preserves the selection and the last render. Regenerate a marked preview before exporting if you want the latest edits.
+
+Use **保存** to save the current document, **另存为** to change its path, or **导出 → 图片副本** to keep editing the original. The export menu also offers masks, transparent images, frames, animated or static models and video.
+
 ## Key Features
 
 - Drag-and-drop opening, fit-to-window preview and a draggable comparison divider
@@ -25,7 +31,7 @@ The project is designed for local/offline usage after model download, with a PyS
 - Local grading recipes, JSON exchange, and non-overwriting JPEG / PNG / WebP export
 - Choose automatic, rules-only or [local Qwen grading](docs/LLM_QUICKSTART.md), cancel inference and see which backend ran
 - Local image library management with semantic + visual feature search
-- Filter by palette, orientation, brightness or saturation in the library, picker and manager
+- Filter by palette, orientation, brightness or saturation in the shared library and picker
 - Run separate synthetic camera and encoder checks with device and fallback reporting
 - 3D mesh and animation generation from images (depth + segmentation workflow)
 - [Scrub a turntable, save individual frames or export self-contained animated GLB and glTF files](docs/TURNTABLE.md)
@@ -108,7 +114,7 @@ python -m src.models --probe-encoders --json
 
 Use `python -m src.models --all` for the five standard models. The original checkout installer `python scripts/download_all_models.py` is also supported. Downloads resume from partial files. SAM 2 and Qwen are separate optional downloads.
 
-To use SAM 2 on still photos, install Torch, torchvision and a compatible Transformers version in the same environment. Then select **SAM 2** in the camera panel. **自动** keeps MobileSAM as the default and falls back to traditional selection. See [cutout examples and benchmarks](docs/CUTOUT.md).
+To use SAM 2 on still photos, install Torch, torchvision and a compatible Transformers version in the same environment. Then select **SAM 2** under **模型设置 → 主体识别**. **自动** keeps MobileSAM as the default and falls back to traditional selection. See [cutout examples and benchmarks](docs/CUTOUT.md).
 
 ```bash
 python -m pip install "transformers>=4.57,<5"
@@ -164,7 +170,7 @@ python -m src.models --only qwen
 python -m src.models --probe qwen --json
 ```
 
-Select **Qwen** beside the text box to use the verified model for the current session. Only the description goes to the local text model. Select **仅规则** to release it and use rules. **自动** handles explicit adjustment directions with rules and defaults to rules and optional MiniLM for other descriptions. To enable a language model in automatic mode, use [the configuration example](llm_config.example.json) in your [app data directory](docs/MODELS.md). See [the configuration guide](docs/LLM_CONFIG_GUIDE.md) for local model paths and CUDA options.
+Select **Qwen** under **模型设置 → 文字调色** to use the verified model for the current session. Only the description goes to the local text model. Select **仅规则** to release it and use rules. **自动** handles explicit adjustment directions with rules and defaults to rules and optional MiniLM for other descriptions. To enable a language model in automatic mode, use [the configuration example](llm_config.example.json) in your [app data directory](docs/MODELS.md). See [the configuration guide](docs/LLM_CONFIG_GUIDE.md) for local model paths and CUDA options.
 
 ## Testing and Validation
 

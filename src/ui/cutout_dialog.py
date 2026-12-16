@@ -129,6 +129,16 @@ class _Render(QThread):
             self.error = str(exc) or type(exc).__name__
 
 
+EFFECTS = [
+    ("透明背景", "transparent"),
+    ("纯色背景", "solid"),
+    ("背景虚化", "blur"),
+    ("照片背景", "photo"),
+    ("局部调色", "local"),
+    ("黑白蒙版", "mask"),
+]
+
+
 class CutoutDialog(QDialog):
     def __init__(
         self,
@@ -260,14 +270,7 @@ class CutoutDialog(QDialog):
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.mode = QComboBox()
         self.mode.installEventFilter(self._blocker)
-        for label, mode in [
-            ("透明背景", "transparent"),
-            ("纯色背景", "solid"),
-            ("背景虚化", "blur"),
-            ("照片背景", "photo"),
-            ("局部调色", "local"),
-            ("黑白蒙版", "mask"),
-        ]:
+        for label, mode in EFFECTS:
             self.mode.addItem(label, mode)
         form.addRow("效果", self.mode)
         self.color_btn = QPushButton()

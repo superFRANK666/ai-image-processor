@@ -251,13 +251,14 @@ def test_preview_scrub_save_and_cancel_restore_the_same_model(
     mask = np.full(editor.current_image.shape[:2], 255, dtype=np.uint8)
     mask[:, :21] = 0
     editor._use_selection(mask)
-    panel.generate_object_3d_btn.click()
+    panel.source.setCurrentIndex(1)
+    panel.generate_btn.click()
     until(app, lambda: editor.thread is None)
     errors.assert_not_called()
     mesh = panel.get_current_mesh()
     assert mesh is not None and panel.export_rotation_btn.isEnabled()
     assert panel.timeline.maximum() == 29 and len(panel._frames) == 30
-    assert panel.preview.geometry().bottom() < panel.timeline.geometry().top()
+    assert editor.workspaces.stage.currentWidget() is panel.preview and panel.timeline.isVisible()
     assert editor.agi_scroll.horizontalScrollBar().maximum() == 0
     panel.play_btn.click()
     until(app, lambda: panel.preview.index > 0)
@@ -268,7 +269,7 @@ def test_preview_scrub_save_and_cancel_restore_the_same_model(
     monkeypatch.setattr(
         QFileDialog, "getSaveFileName", lambda *args: (str(image), "PNG (*.png)")
     )
-    panel.save_frame_btn.click()
+    panel.save_frame_btn.trigger()
     until(app, lambda: editor.thread is None)
     np.testing.assert_array_equal(imread(str(image)), panel._frames[19])
 
@@ -281,7 +282,7 @@ def test_preview_scrub_save_and_cancel_restore_the_same_model(
     monkeypatch.setattr(
         QFileDialog, "getSaveFileName", lambda *args: (str(path), "GLB (*.glb)")
     )
-    panel.export_rotation_btn.click()
+    panel.export_rotation_btn.trigger()
     until(app, lambda: editor.thread is None)
     document, array = _gltf(path.with_suffix(".glb"))
     sampler = document["animations"][0]["samplers"][0]
@@ -300,7 +301,9 @@ def test_preview_scrub_save_and_cancel_restore_the_same_model(
         raise InterruptedError()
 
     monkeypatch.setattr(camera.renderer, "render_rotation_frames", blocked)
-    panel.generate_anim_btn.click()
+    panel.source.setCurrentIndex(0)
+    panel.output.setCurrentIndex(1)
+    panel.generate_btn.click()
     until(app, entered.is_set)
     assert editor.cancel_btn.isVisible()
     editor.cancel_btn.click()
@@ -325,14 +328,14 @@ def test_static_preview_can_export_animation_without_rendering_a_sequence(
     monkeypatch.setattr(camera.renderer, "render_rotation_frames", render)
     monkeypatch.setattr(QMessageBox, "warning", Mock())
     panel.resolution_combo.setCurrentText("128")
-    panel.generate_3d_btn.click()
+    panel.generate_btn.click()
     until(app, lambda: editor.thread is None)
     assert panel.save_frame_btn.isEnabled() and not panel.export_video_btn.isEnabled()
     path = tmp_path / "静态转旋转.gltf"
     monkeypatch.setattr(
         QFileDialog, "getSaveFileName", lambda *_: (str(path), "glTF (*.gltf)")
     )
-    panel.export_rotation_btn.click()
+    panel.export_rotation_btn.trigger()
     until(app, lambda: editor.thread is None)
     assert len(_gltf(path)[0]["animations"]) == 1
     render.assert_called_once()

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -42,6 +43,7 @@ class ParamSlider(QWidget):
     ):
         super().__init__()
 
+        self.default = default
         self.min_val = min_val
         self.max_val = max_val
         self.decimals = decimals
@@ -97,13 +99,12 @@ class ParamSlider(QWidget):
 
     def reset(self):
         """重置到默认值"""
-        self.slider.setValue(int((self.min_val + self.max_val) / 2 * self.scale))
+        self.slider.setValue(round(self.default * self.scale))
 
 
 class ColorGradingPanel(QWidget):
     """调色面板"""
 
-    reset_requested = Signal()
     params_changed = Signal(object)  # ColorGradingParams
     text_input_submitted = Signal(str)
     find_similar_requested = Signal()
@@ -126,7 +127,8 @@ class ColorGradingPanel(QWidget):
     def _setup_ui(self):
         """设置UI"""
         layout = QVBoxLayout(self)
-        layout.setSpacing(10)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
 
         # 自然语言输入区域
         nlp_group = QGroupBox("一句话调色")
@@ -134,7 +136,8 @@ class ColorGradingPanel(QWidget):
 
         # 输入框
         input_layout = QHBoxLayout()
-        self.text_mode = QComboBox()
+        self.text_mode = QComboBox(self)
+        self.text_mode.hide()
         self.text_mode.setAccessibleName("文字调色方式")
         self.text_mode.addItem("自动", "auto")
         self.text_mode.addItem("仅规则", "rules")
@@ -150,7 +153,7 @@ class ColorGradingPanel(QWidget):
             self.text_mode.setCurrentIndex(self.text_mode.findData("rules"))
             self.text_mode.setEnabled(False)
             self.text_mode.setToolTip("本次启动已停用 AI 模型")
-        input_layout.addWidget(self.text_mode)
+
         self.text_input = QLineEdit()
         self.text_input.setPlaceholderText("例如：暖调，提高对比度")
         input_layout.addWidget(self.text_input, 1)
@@ -164,33 +167,25 @@ class ColorGradingPanel(QWidget):
         self.recipes = RecipeBar(self.get_params)
         self.recipes.applied.connect(self._apply_params)
         self.recipes.message.connect(self.set_reference_status)
-        nlp_layout.addWidget(self.recipes)
+        layout.addWidget(nlp_group)
+        style_group = QGroupBox("风格与配方")
+        style_layout = QVBoxLayout(style_group)
+        style_layout.addWidget(self.recipes)
 
-        # 风格参考功能区
-        style_ref_layout = QHBoxLayout()
-
-        # 查找相似按钮
-        self.find_similar_btn = QPushButton("查找相似风格")
-        self.find_similar_btn.setToolTip("在图像库中查找与当前图片风格相似的图片")
-        style_ref_layout.addWidget(self.find_similar_btn)
-
-        # 选择参考图片按钮
-        self.upload_reference_btn = QPushButton("选择参考图片")
-        self.upload_reference_btn.setToolTip(
-            "从本地选择一张图片，提取其色调并应用到当前图片"
-        )
-        style_ref_layout.addWidget(self.upload_reference_btn)
-
-        nlp_layout.addLayout(style_ref_layout)
+        reference = QPushButton("参考图调色")
+        menu = QMenu(reference)
+        menu.addAction("从本地或图库选择…", self.upload_reference_requested.emit)
+        menu.addAction("在图库查找相似图片…", self.find_similar_requested.emit)
+        reference.setMenu(menu)
+        style_layout.addWidget(reference)
 
         # 参考图片状态标签
         self.reference_status_label = QLabel("")
         self.reference_status_label.hide()
         self.reference_status_label.setStyleSheet("color: #888; font-size: 11px;")
         self.reference_status_label.setWordWrap(True)
-        nlp_layout.addWidget(self.reference_status_label)
-
-        layout.addWidget(nlp_group)
+        style_layout.addWidget(self.reference_status_label)
+        layout.addWidget(style_group)
 
         # 参数调整区域 (可滚动)
         scroll_area = QScrollArea()
@@ -199,6 +194,7 @@ class ColorGradingPanel(QWidget):
 
         params_widget = QWidget()
         params_layout = QVBoxLayout(params_widget)
+        params_layout.setContentsMargins(0, 2, 0, 2)
         params_layout.setSpacing(5)
 
         self.tone = ToneCurvePanel()
@@ -269,37 +265,41 @@ class ColorGradingPanel(QWidget):
         self.fade_slider = ParamSlider("褪色", 0, 1.0, 0, 2)
         effects_layout.addWidget(self.fade_slider)
 
+        more = QPushButton("高级效果")
+        more.setCheckable(True)
+        more.toggled.connect(effects_group.setVisible)
+        effects_group.hide()
+        params_layout.addWidget(more)
         params_layout.addWidget(effects_group)
 
         params_layout.addStretch()
         scroll_area.setWidget(params_widget)
         layout.addWidget(scroll_area)
 
-        # 底部按钮
-        btn_layout = QHBoxLayout()
+        for group in (basic_group, color_group, effects_group):
+            reset = QPushButton("重置本组")
+            reset.setAccessibleName("重置" + group.title())
+            reset.clicked.connect(
+                lambda checked=False, box=group: self._reset_group(box)
+            )
+            group.layout().addWidget(reset, 0, Qt.AlignRight)
 
-        self.reset_btn = QPushButton("重置参数")
-        btn_layout.addWidget(self.reset_btn)
+    def _reset_group(self, group):
+        from dataclasses import replace
 
-        self.copy_params_btn = QPushButton("复制参数")
-        btn_layout.addWidget(self.copy_params_btn)
-        paste = QPushButton("粘贴参数")
-        paste.clicked.connect(self._paste_params)
-        btn_layout.addWidget(paste)
-
-        layout.addLayout(btn_layout)
+        defaults = ColorGradingParams()
+        changes = {
+            key: getattr(defaults, key)
+            for key, slider in self._sliders.items()
+            if group.isAncestorOf(slider)
+        }
+        self._apply_params(replace(self.get_params(), **changes))
 
     def _connect_signals(self):
         """连接信号"""
         # 文本输入
         self.text_input.returnPressed.connect(self._on_text_submitted)
         self.apply_btn.clicked.connect(self._on_text_submitted)
-
-        # 查找相似
-        self.find_similar_btn.clicked.connect(self.find_similar_requested.emit)
-
-        # 选择参考图片
-        self.upload_reference_btn.clicked.connect(self.upload_reference_requested.emit)
 
         self._sliders = {
             name: getattr(self, name.replace("hue_shift", "hue") + "_slider")
@@ -308,12 +308,6 @@ class ColorGradingPanel(QWidget):
         }
         for slider in self._sliders.values():
             slider.value_changed.connect(self._on_param_changed)
-
-        # 重置按钮
-        self.reset_btn.clicked.connect(self.reset_requested.emit)
-
-        # 复制参数
-        self.copy_params_btn.clicked.connect(self._copy_params)
 
     def _on_text_submitted(self):
         """文本提交"""

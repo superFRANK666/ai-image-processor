@@ -166,8 +166,9 @@ class ImageLabel(QLabel):
 class ImageViewer(QWidget):
     """图像查看器"""
 
-    def __init__(self):
+    def __init__(self, canvas=None):
         super().__init__()
+        self.image_label = canvas or ImageLabel()
         self._wheel_blocker = WheelBlocker(self)
         self._setup_ui()
 
@@ -183,7 +184,6 @@ class ImageViewer(QWidget):
         scroll_area.setStyleSheet("QScrollArea { border: none; background: #1a1a1a; }")
 
         # 图像标签
-        self.image_label = ImageLabel()
         self.image_label.setToolTip(
             "滚轮缩放，拖动平移。对比时左键移动分界线，中键平移"
         )

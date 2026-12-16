@@ -48,7 +48,7 @@
 | `clip` | 图像特征及英文文本特征 | 579 MiB |
 | `multilingual` | 多语言文本特征，中文搜图需同时安装 `clip` | 518 MiB |
 | `minilm` | 调色风格的语义匹配，缺少时沿用规则 | 476 MiB |
-| `sam2` | 可选，在相机面板主动选择，仅用于静态照片 | 149 MiB |
+| `sam2` | 可选，在「模型设置 → 主体识别」选择，仅用于静态照片 | 149 MiB |
 | `qwen` | 可选，Qwen2.5-1.5B-Instruct 调色 | 2.89 GiB |
 
 相机清单位于 [model_download.py](../src/utils/model_download.py)，三个编码器的 32 个文件记录在 [encoder_files.json](../src/utils/encoder_files.json)。两个可选模型的 12 个文件记录在 [optional_files.json](../src/utils/optional_files.json)。清单固定仓库版本、文件大小和 SHA-256。`--all` 保持原有的五模型范围，另外两个模型按需单独安装。
