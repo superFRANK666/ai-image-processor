@@ -393,7 +393,7 @@ def test_export_cancel_and_dialog_close(
 
     dialog = export_dialog
     entered, release = threading.Event(), threading.Event()
-    real_read = batch._read
+    real_read = batch.read_pixels
 
     def wait_for_read(*args):
         entered.set()
@@ -403,7 +403,7 @@ def test_export_cancel_and_dialog_close(
     src = Path(editor.current_file_path)
     dialog._replace([src])
     dialog._timer.stop()
-    monkeypatch.setattr(batch, "_read", wait_for_read)
+    monkeypatch.setattr(batch, "read_pixels", wait_for_read)
     dialog.start_btn.click()
     until(app, entered.is_set)
     if close:

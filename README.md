@@ -17,6 +17,7 @@ The project is designed for local/offline usage after model download, with a PyS
 ## Key Features
 
 - Drag-and-drop opening, fit-to-window preview and a draggable comparison divider
+- Keep 8-bit transparency across grading, comparison, undo and PNG, WebP or TIFF saves
 - Bounded undo and redo history, plus validated JSON grading settings shared through the clipboard
 - Cancellable batch import and index rebuild, with background thumbnail decoding
 - Luminance and RGB histograms, editable curves and per-photo automatic levels
@@ -26,6 +27,7 @@ The project is designed for local/offline usage after model download, with a PyS
 - 3D mesh and animation generation from images (depth + segmentation workflow)
 - Object selection with MobileSAM (point/box/path interactions)
 - Refine masks, export transparent PNGs, blur or replace the background, and reuse a corrected selection in 3D
+- Import full-size grayscale masks or reuse an existing alpha channel without running segmentation
 - Chinese-path-safe image I/O utilities
 - Lazy/asynchronous model loading to reduce UI startup blocking
 

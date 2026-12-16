@@ -1,19 +1,17 @@
 """Zoomable, resolution-independent brush for editing the selected subject."""
 
-import cv2
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
-    QImage,
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
     QPolygonF,
 )
 from PySide6.QtWidgets import QWidget
 
 from ..ai.cutout import Stroke
+from .ui_utils import checkerboard, display_image
 
 
 class MaskCanvas(QWidget):
@@ -38,22 +36,10 @@ class MaskCanvas(QWidget):
         self._drawing = None
         self._frame = None
         self._crop = None
-        self.checker = QPixmap(24, 24)
-        self.checker.fill(QColor("#373f4a"))
-        with QPainter(self.checker) as painter:
-            for offset in (0, 12):
-                painter.fillRect(offset, offset, 12, 12, QColor("#485361"))
+        self.checker = checkerboard()
 
     def display(self, frame, crop):
-        if frame.ndim == 2:
-            fmt = QImage.Format_Grayscale8
-        elif frame.shape[2] == 4:
-            frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2RGBA)
-            fmt = QImage.Format_RGBA8888
-        else:
-            fmt = QImage.Format_BGR888
-        h, w = frame.shape[:2]
-        self._frame = QImage(frame.data, w, h, frame.strides[0], fmt).copy()
+        self._frame = display_image(frame)
         self._crop = crop
         self.update()
 

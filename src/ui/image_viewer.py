@@ -3,22 +3,23 @@
 支持缩放、平移、对比视图
 """
 
-import numpy as np
-from typing import Optional
+from __future__ import annotations
 
+import numpy as np
+from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QWheelEvent
 from PySide6.QtWidgets import (
-    QWidget,
-    QVBoxLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QSlider,
-    QPushButton,
-    QFrame,
+    QVBoxLayout,
+    QWidget,
 )
-from PySide6.QtCore import Qt, Signal, QPoint, QRect
-from PySide6.QtGui import QImage, QPainter, QPen, QColor, QWheelEvent, QFont
-from .ui_utils import WheelBlocker
+
+from .ui_utils import WheelBlocker, checkerboard, display_image
 
 
 class ImageLabel(QLabel):
@@ -31,6 +32,7 @@ class ImageLabel(QLabel):
         self.setAlignment(Qt.AlignCenter)
         self.setText("拖入一张照片开始编辑\n拖入多张照片或文件夹进行批量导出")
         self.setStyleSheet("background: #191b20; color: #b1b8c5; font-size: 14px;")
+        self.checker = checkerboard()
         self._image = None
         self._original = None
         self._zoom = 1.0
@@ -41,21 +43,16 @@ class ImageLabel(QLabel):
         self._compare_position = 0.5
         self._fit = False
 
-    @staticmethod
-    def _to_image(array):
-        data = np.ascontiguousarray(array)
-        h, w = data.shape[:2]
-        fmt = QImage.Format_Grayscale8 if data.ndim == 2 else QImage.Format_BGR888
-        return QImage(data.data, w, h, data.strides[0], fmt).copy()
-
-    def set_image(self, image):
-        self._image = self._to_image(image)
+    def set_image(self, image, alpha=None):
+        self._image = display_image(image, alpha)
         self.update()
 
-    def set_compare_mode(self, original, processed):
-        self._original = self._to_image(original) if original is not None else None
+    def set_compare_mode(self, original, processed, alpha=None):
+        self._original = (
+            display_image(original, alpha) if original is not None else None
+        )
         if processed is not None:
-            self.set_image(processed)
+            self.set_image(processed, alpha)
         self.update()
 
     def _target(self):
@@ -79,15 +76,22 @@ class ImageLabel(QLabel):
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), QColor("#191b20"))
             painter.setRenderHint(QPainter.SmoothPixmapTransform, self._zoom < 1)
+            if self._image.hasAlphaChannel():
+                painter.drawTiledPixmap(target.intersected(self.rect()), self.checker)
+            if self._original is None:
+                painter.drawImage(target, self._image)
+                return
+            # Paint disjoint halves. Layering one photo over another would
+            # double the opacity of semitransparent pixels during comparison.
+            split = int(target.width() * self._compare_position)
+            x = target.x() + split
+            painter.setClipRect(target.x(), target.y(), split, target.height())
+            painter.drawImage(target, self._original)
+            painter.setClipRect(x, target.y(), target.width() - split, target.height())
             painter.drawImage(target, self._image)
-            if self._original is not None:
-                split = int(target.width() * self._compare_position)
-                painter.setClipRect(target.x(), target.y(), split, target.height())
-                painter.drawImage(target, self._original)
-                painter.setClipping(False)
-                painter.setPen(QPen(QColor("#53c9ff"), 2))
-                x = target.x() + split
-                painter.drawLine(x, target.top(), x, target.bottom())
+            painter.setClipping(False)
+            painter.setPen(QPen(QColor("#53c9ff"), 2))
+            painter.drawLine(x, target.top(), x, target.bottom())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -248,15 +252,18 @@ class ImageViewer(QWidget):
         # 连接信号
         self.image_label.zoom_changed.connect(self._on_zoom_changed)
 
-    def set_image(self, image: np.ndarray):
+    def set_image(self, image: np.ndarray, alpha=None):
         """设置图像"""
-        self.image_label.set_image(image)
+        self.image_label.set_image(image, alpha)
 
     def set_compare_mode(
-        self, original: Optional[np.ndarray], processed: Optional[np.ndarray]
+        self,
+        original: np.ndarray | None,
+        processed: np.ndarray | None,
+        alpha=None,
     ):
         """设置对比模式"""
-        self.image_label.set_compare_mode(original, processed)
+        self.image_label.set_compare_mode(original, processed, alpha)
 
     def zoom_in(self):
         """放大"""

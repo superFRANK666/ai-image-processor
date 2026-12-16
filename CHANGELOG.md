@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Preserve alpha during editing and compare both sides against the same checkerboard.
+- Import same-size grayscale or alpha masks, preserve soft edges and reuse them in 3D without loading MobileSAM.
+- Fix orientation and scaling for rotated TIFFs and share static image decoding between single and batch export.
 - Refine a local subject selection with brushes, feathering and edge colour cleanup.
 - Export transparent cutouts, masks or new backgrounds and share the edited selection with the 3D workflow.
 - Limit CPU GrabCut resolution and composite the selection overlay at display size.

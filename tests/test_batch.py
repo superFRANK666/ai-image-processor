@@ -157,7 +157,7 @@ def test_cancel_mid_decode_and_after_first_success(tmp_path, monkeypatch):
         return np.zeros((5, 5, 3), np.uint8), None
 
     with monkeypatch.context() as mp:
-        mp.setattr(batch, "_read", read)
+        mp.setattr(batch, "read_pixels", read)
         assert not list(
             export_images(
                 paths, options, cancelled=lambda: cancel, started=started.append

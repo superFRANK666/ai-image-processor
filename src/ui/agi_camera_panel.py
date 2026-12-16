@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ..ai import Mesh3D
-from .ui_utils import WheelBlocker
+from .ui_utils import WheelBlocker, checkerboard, display_image as to_qimage
+from ..utils.pixels import blend_pixels
 from .image_picker_dialog import pick_images
 
 
@@ -42,6 +43,8 @@ class ClickableImageLabel(QWidget):
         self.setMouseTracking(True)
 
         self._image = None
+        self._alpha = None
+        self._checker = checkerboard()
         self._mask = None
         self._pixmap = None
         self._display_scale = 1.0
@@ -63,9 +66,10 @@ class ClickableImageLabel(QWidget):
         self._is_dragging = False  # 是否正在拖动
         self._drag_threshold = 10  # 拖动阈值（像素），超过此距离才认为是框选
 
-    def set_image(self, image: np.ndarray):
+    def set_image(self, image: np.ndarray, alpha=None):
         """设置图像"""
         self._image = image
+        self._alpha = alpha
         self._mask = None
         self.set_selection_mode(self._selection_mode)
         self._update_display()
@@ -111,12 +115,25 @@ class ClickableImageLabel(QWidget):
         self._offset_y = (self.height() - new_h) // 2
 
         display_image = cv2.resize(self._image, (new_w, new_h))
+        if self._alpha is not None:
+            # Flatten the small preview before drawing the mask and selection
+            # guides, so a box remains visible even over fully transparent areas.
+            alpha = cv2.resize(self._alpha, (new_w, new_h))
+            frame = QImage(new_w, new_h, QImage.Format_RGB32)
+            with QPainter(frame) as painter:
+                painter.drawTiledPixmap(frame.rect(), self._checker)
+                painter.drawImage(0, 0, to_qimage(display_image, alpha))
+            frame = frame.convertToFormat(QImage.Format_BGR888)
+            display_image = np.ndarray(
+                (new_h, new_w, 3), np.uint8, buffer=frame.bits(),
+                strides=(frame.bytesPerLine(), 3, 1),
+            )
         if self._mask is not None:
             # Composite the selection only at preview resolution.
             mask = cv2.resize(self._mask, (new_w, new_h), interpolation=cv2.INTER_NEAREST)
             tint = np.full_like(display_image, (255, 127, 0))
             cv2.addWeighted(display_image, 0.5, tint, 0.5, 0, dst=tint)
-            cv2.copyTo(tint, mask, display_image)
+            display_image = blend_pixels(tint, display_image, mask)
             outlines, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             cv2.drawContours(display_image, outlines, -1, (45, 230, 140), 1)
 
@@ -139,10 +156,7 @@ class ClickableImageLabel(QWidget):
             for pt in scaled_points:
                 cv2.circle(display_image, pt, 3, (255, 0, 0), -1)
 
-        rgb = cv2.cvtColor(display_image, cv2.COLOR_BGR2RGB)
-        img_data = np.ascontiguousarray(rgb).copy()
-        q_image = QImage(img_data.data, new_w, new_h, new_w * 3, QImage.Format_RGB888)
-        self._pixmap = QPixmap.fromImage(q_image.copy())
+        self._pixmap = QPixmap.fromImage(to_qimage(display_image))
         self.update()
 
     def paintEvent(self, event):
@@ -401,6 +415,8 @@ class AGICameraPanel(QWidget):
     object_box_selected = Signal(int, int, int, int)  # 框选物体
     object_path_selected = Signal(list)  # 划线选择物体 (路径点列表)
     cutout_requested = Signal()
+    import_mask_requested = Signal()
+    alpha_requested = Signal()
     selection_cleared = Signal()
     generate_object_3d_requested = Signal(dict)  # 从选中物体生成3D
     generate_multiview_3d_requested = Signal(dict)  # 多视角3D重建
@@ -413,7 +429,9 @@ class AGICameraPanel(QWidget):
         self._frames: List[np.ndarray] = []
         self._wheel_blocker = WheelBlocker(self)
         self._has_selection = False
+        self.preserve_mask = False
         self._pending_image = None
+        self._pending_alpha = None
         self._multiview_images: List[str] = []  # 多视角图片路径列表
         self.image_db = None  # 图像数据库引用
         self._setup_ui()
@@ -470,9 +488,18 @@ class AGICameraPanel(QWidget):
         self.selection_status = QLabel("点击、框选或沿主体边缘划线")
         self.selection_status.setTextFormat(Qt.PlainText)
         self.selection_status.setStyleSheet("color: #888;")
-        actions = QHBoxLayout()
-        actions.addWidget(self.selection_status, 1)
         self.selection_status.setWordWrap(True)
+        selection_layout.addWidget(self.selection_status)
+        actions = QHBoxLayout()
+        self.import_mask_btn = QPushButton("导入蒙版…")
+        self.import_mask_btn.setToolTip("使用同尺寸图片的透明通道或灰度值，保留半透明边缘")
+        self.import_mask_btn.setEnabled(False)
+        actions.addWidget(self.import_mask_btn)
+        self.alpha_btn = QPushButton("使用透明通道")
+        self.alpha_btn.setToolTip("直接使用当前图片的透明度作为选区，保留半透明边缘")
+        self.alpha_btn.setEnabled(False)
+        actions.addWidget(self.alpha_btn)
+        actions.addStretch()
         self.cutout_btn = QPushButton("抠图与换背景…")
         self.cutout_btn.setToolTip("用画笔修正选区，导出透明 PNG、纯色背景、虚化背景或蒙版")
         self.cutout_btn.setProperty("primary", True)
@@ -663,6 +690,8 @@ class AGICameraPanel(QWidget):
             button.clicked.connect(lambda checked, value=mode: self.image_view.set_selection_mode(value))
         self.clear_selection_btn.clicked.connect(self._on_clear_selection)
         self.cutout_btn.clicked.connect(lambda: self.cutout_requested.emit())
+        self.import_mask_btn.clicked.connect(lambda: self.import_mask_requested.emit())
+        self.alpha_btn.clicked.connect(lambda: self.alpha_requested.emit())
 
         # 图像点击
         self.image_view.clicked.connect(self._on_image_clicked)
@@ -700,7 +729,7 @@ class AGICameraPanel(QWidget):
 
         # 恢复原始图像显示（清除选择高亮）
         if hasattr(self, '_pending_image') and self._pending_image is not None:
-            self.image_view.set_image(self._pending_image)
+            self.image_view.set_image(self._pending_image, self._pending_alpha)
 
     def _on_image_clicked(self, x: int, y: int):
         """图像被点击"""
@@ -731,8 +760,13 @@ class AGICameraPanel(QWidget):
             self.selection_status.setText(message or "选择失败，请重试")
             self.selection_status.setStyleSheet("color: #f44336;")
 
-    def update_selection_preview(self, mask: np.ndarray):
+    @property
+    def selection(self):
+        return self.image_view._mask if self._has_selection else None
+
+    def update_selection_preview(self, mask: np.ndarray, *, preserve=False):
         """叠加选区但不复制完整原图。"""
+        self.preserve_mask = preserve
         self.image_view.set_mask(mask)
 
     def _on_play_clicked(self, checked: bool):
@@ -769,9 +803,12 @@ class AGICameraPanel(QWidget):
         """生成动画"""
         self.generate_animation_requested.emit(self._get_params())
 
-    def set_image(self, image: np.ndarray):
+    def set_image(self, image: np.ndarray, alpha=None):
         """设置图像用于物体选择"""
         self._pending_image = image
+        self._pending_alpha = alpha
+        self.import_mask_btn.setEnabled(image is not None)
+        self.alpha_btn.setEnabled(alpha is not None)
         self._on_clear_selection()
         self._on_stop_clicked()
         self.set_animation([])

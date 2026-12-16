@@ -240,14 +240,17 @@ class ToneCurvePanel(QGroupBox):
     def _auto(self):
         self.graph.set_curve(auto_curve(self._original_counts[0]), notify=True)
 
-    def set_image(self, image, *, original=False):
-        counts = histograms(image)
+    def set_image(self, image, *, original=False, alpha=None):
+        counts = histograms(image, alpha)
         if original:
             self._original_counts = counts
             self.auto_button.setEnabled(auto_curve(counts[0]) is not None)
         self.graph.counts = counts
         bins = counts[0]
+        total = int(bins.sum())
         self.clipping.setText(
-            f"纯黑 {bins[0] / bins.sum():.1%}   纯白 {bins[-1] / bins.sum():.1%}"
+            f"纯黑 {bins[0] / total:.1%}   纯白 {bins[-1] / total:.1%}"
+            if total
+            else "无可见采样像素"
         )
         self.graph.update()

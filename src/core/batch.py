@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
-import numpy as np
 
 from ..ai import ColorGradingEngine, ColorGradingParams
 from ..ai.tone import auto_curve, histograms
+from ..utils.pixels import output_pixels, read_pixels
 from ..utils.publication import write_new
 from .config import SUPPORTED_FORMATS
 from .recipes import validate_params
@@ -121,78 +121,11 @@ class _Names:
             index += 1
 
 
-def _read(path, limit):
-    """Apply EXIF orientation before grading. Decode JPEG at a reduced scale when possible."""
-    from PIL import Image, ImageOps, UnidentifiedImageError
-
-    try:
-        source = Image.open(path)
-    except UnidentifiedImageError as exc:
-        raise ValueError("图片损坏或无法识别") from exc
-    with source as original:
-        if getattr(original, "n_frames", 1) != 1:
-            raise ValueError("多帧图片或多页文档请先拆分")
-        w, h = original.size
-        scale = min(1, limit / max(w, h)) if limit else 1
-        target = max(1, round(w * scale)), max(1, round(h * scale))
-        transparent = "A" in original.getbands() or "transparency" in original.info
-        # Full-resolution opaque photos can use the editor's BGR decoder
-        # directly, without holding a full PIL surface and an RGB byte copy.
-        if (
-            scale == 1
-            and not transparent
-            and original.mode in ("RGB", "L")
-            and original.format in ("JPEG", "PNG")
-        ):
-            data = np.fromfile(path, dtype=np.uint8)
-            if original.format != "JPEG" or data[-2:].tobytes() == b"\xff\xd9":
-                decoded = cv2.imdecode(data, cv2.IMREAD_COLOR)
-                if decoded is not None:
-                    return decoded, None
-            del data
-        if scale < 1 and original.format == "JPEG":
-            original.draft("RGB", target)
-        orientation = original.getexif().get(274)
-        if orientation in (5, 6, 7, 8):
-            target = target[::-1]
-        image = (
-            ImageOps.exif_transpose(original)
-            if orientation in range(2, 9)
-            else original
-        )
-        if image.mode.startswith("I;16"):
-            image = Image.fromarray((np.asarray(image) >> 8).astype(np.uint8))
-        mode = "RGBA" if transparent else "RGB"
-        if image.mode != mode:
-            image = image.convert(mode)
-        if image.size != target:
-            # Pillow resamples alpha in premultiplied form, avoiding coloured fringes.
-            image = image.resize(target, Image.Resampling.LANCZOS, reducing_gap=2.0)
-        pixels = np.asarray(image)
-        alpha = pixels[..., 3].copy() if transparent else None
-        bgr = cv2.cvtColor(
-            pixels, cv2.COLOR_RGBA2BGR if transparent else cv2.COLOR_RGB2BGR
-        )
-    return bgr, alpha
-
-
-def _flatten(bgr, alpha):
-    """Composite in small strips to bound the extra buffers for transparent images."""
-    if alpha is None:
-        return bgr
-    rows = max(1, 262144 // bgr.shape[1])
-    for y in range(0, len(bgr), rows):
-        strip = bgr[y : y + rows]
-        a = alpha[y : y + rows, :, None].astype(np.uint16)
-        strip[:] = (strip * a + 255 * (255 - a) + 127) // 255
-    return bgr
-
-
 def _render(path, options, engine, cancelled, preview_limit=0):
     limit = options.max_edge
     if preview_limit:
         limit = min(limit or preview_limit, preview_limit)
-    bgr, alpha = _read(path, limit)
+    bgr, alpha = read_pixels(path, limit)
     if cancelled():
         raise InterruptedError()
     params = options.params
@@ -202,9 +135,7 @@ def _render(path, options, engine, cancelled, preview_limit=0):
             params = ColorGradingParams(tone_curve=curve)
     if params is not None:
         bgr = engine.apply_grading(bgr, params, cancelled=cancelled)
-    if alpha is not None and options.format != "jpg":
-        return np.dstack((bgr, alpha))
-    return _flatten(bgr, alpha)
+    return output_pixels(bgr, alpha, options.format)
 
 
 def _encode(pixels, options):

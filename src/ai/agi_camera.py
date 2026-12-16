@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 from ..utils.image_io import imread as imread_safe
+from ..utils.pixels import blend_pixels, flatten_pixels
 
 try:
     import onnxruntime as ort
@@ -142,6 +143,7 @@ class ObjectSegmenter:
 
         # 如果是同一张图像，跳过预处理
         if image_hash == self._cached_image_hash:
+            self.current_image = image
             return
 
         self.current_image = image
@@ -400,7 +402,8 @@ class ObjectSegmenter:
             mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
         return mask
 
-    def extract_object(self, image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    @staticmethod
+    def extract_object(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
         """
         根据掩码提取物体
 
@@ -417,7 +420,8 @@ class ObjectSegmenter:
 
         return rgba
 
-    def get_object_bbox(self, mask: np.ndarray) -> Tuple[int, int, int, int]:
+    @staticmethod
+    def get_object_bbox(mask: np.ndarray) -> Tuple[int, int, int, int]:
         """
         获取物体的边界框
 
@@ -1032,6 +1036,24 @@ class AGICamera:
         self.segmenter.set_image(image)
         self.current_image = image
 
+    def use_selection(self, image: np.ndarray, mask: np.ndarray):
+        """Attach an external selection without loading or running MobileSAM."""
+        if mask.shape != image.shape[:2] or mask.dtype != np.uint8:
+            raise ValueError("蒙版须为与当前图片同尺寸的 8 位单通道图像")
+        if image is not self.current_image:
+            self.release_image()
+        self.current_image = image
+        self.current_mask = mask
+
+    def _selection_segmenter(self):
+        # Imported masks can reach the camera before SAM ever sees this photo.
+        segmenter = self.segmenter
+        if segmenter.current_image is not self.current_image or (
+            segmenter.predictor is not None and segmenter._cached_image_hash is None
+        ):
+            segmenter.set_image(self.current_image)
+        return segmenter
+
     def release_image(self):
         """Drop obsolete full-resolution arrays without forcing a model load."""
         self.current_image = None
@@ -1054,7 +1076,7 @@ class AGICamera:
         if self.current_image is None:
             return None
 
-        self.current_mask = self.segmenter.segment_at_point(x, y)
+        self.current_mask = self._selection_segmenter().segment_at_point(x, y)
         return self.current_mask
 
     def select_object_with_box(self, x1: int, y1: int, x2: int, y2: int) -> Optional[np.ndarray]:
@@ -1071,7 +1093,7 @@ class AGICamera:
         if self.current_image is None:
             return None
 
-        self.current_mask = self.segmenter.segment_with_box(x1, y1, x2, y2)
+        self.current_mask = self._selection_segmenter().segment_with_box(x1, y1, x2, y2)
         return self.current_mask
 
     def select_object_with_path(self, path_points: list) -> Optional[np.ndarray]:
@@ -1087,7 +1109,7 @@ class AGICamera:
         if self.current_image is None:
             return None
 
-        self.current_mask = self.segmenter.segment_with_path(path_points)
+        self.current_mask = self._selection_segmenter().segment_with_path(path_points)
         return self.current_mask
 
     def get_selected_object_image(self) -> Optional[np.ndarray]:
@@ -1101,7 +1123,7 @@ class AGICamera:
             return None
 
         # 获取边界框
-        x1, y1, x2, y2 = self.segmenter.get_object_bbox(self.current_mask)
+        x1, y1, x2, y2 = ObjectSegmenter.get_object_bbox(self.current_mask)
 
         # 添加一些边距
         h, w = self.current_image.shape[:2]
@@ -1116,7 +1138,7 @@ class AGICamera:
         cropped_mask = self.current_mask[y1:y2, x1:x2]
 
         # 提取物体
-        return self.segmenter.extract_object(cropped_image, cropped_mask)
+        return ObjectSegmenter.extract_object(cropped_image, cropped_mask)
 
     def get_mask_overlay(self, alpha: float = 0.5) -> Optional[np.ndarray]:
         """
@@ -1140,7 +1162,7 @@ class AGICamera:
             mask = self.current_mask[y:y + rows]
             color = np.full_like(block, (255, 127, 0))
             cv2.addWeighted(block, 1 - alpha, color, alpha, 0, dst=color)
-            cv2.copyTo(color, mask, block)
+            block[:] = blend_pixels(color, block, mask)
 
         # 绘制轮廓
         contours, _ = cv2.findContours(self.current_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -1199,7 +1221,7 @@ class AGICamera:
             return None
 
         # 获取物体边界框
-        x1, y1, x2, y2 = self.segmenter.get_object_bbox(self.current_mask)
+        x1, y1, x2, y2 = ObjectSegmenter.get_object_bbox(self.current_mask)
 
         # 添加边距
         h, w = self.current_image.shape[:2]
@@ -1212,8 +1234,7 @@ class AGICamera:
         # 裁剪物体区域
         cropped_image = self.current_image[y1:y2, x1:x2]
         cropped_mask = self.current_mask[y1:y2, x1:x2]
-        object_image = np.full_like(cropped_image, 30)
-        cv2.copyTo(cropped_image, cropped_mask, object_image)
+        object_image = flatten_pixels(cropped_image, cropped_mask, gray=30)
 
         # 生成3D动画
         mesh = self.capture_to_3d(object_image, depth_scale)

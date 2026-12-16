@@ -34,6 +34,7 @@ from ..ai.cutout import (
     save_cutout,
 )
 from ..core.runtime import low_memory
+from ..utils.pixels import blend_pixels
 from .image_picker_dialog import pick_images
 from .mask_canvas import MaskCanvas
 from .ui_utils import WheelBlocker
@@ -47,10 +48,9 @@ def _proof(image, alpha, options, overlay, backdrop):
         h, w = alpha.shape
         crop = (x / w, y / h, (x2 - x) / w, (y2 - y) / h)
     if overlay:
-        frame = image.copy()
         tint = np.full_like(image, (221, 175, 30))
         cv2.addWeighted(image, 0.55, tint, 0.45, 0, dst=tint)
-        cv2.copyTo(tint, alpha, frame)
+        frame = blend_pixels(tint, image, alpha)
     else:
         frame = composite(image, alpha, replace(options, crop=False), backdrop=backdrop)
     return frame, crop
@@ -84,10 +84,9 @@ class _Render(QThread):
             if self.isInterruptionRequested():
                 return
             if self.kind == "apply":
-                # 3D selection uses a binary mask, without crop or background.
-                binary = cv2.threshold(alpha, 127, 255, cv2.THRESH_BINARY)[1]
-                bounds(binary, self.options)
-                self.result = binary
+                # Keep the original canvas and all soft edge levels for reuse.
+                bounds(alpha, self.options)
+                self.result = alpha
             else:
                 bounds(alpha, self.options)
                 if self.options.mode == "photo" and self.backdrop is None:
@@ -102,7 +101,7 @@ class _Render(QThread):
 
 
 class CutoutDialog(QDialog):
-    def __init__(self, image, mask, source, parent=None):
+    def __init__(self, image, mask, source, parent=None, *, preserve_mask=False):
         super().__init__(parent)
         self.setWindowTitle("抠图与换背景")
         self.resize(1000, 650)
@@ -129,6 +128,9 @@ class CutoutDialog(QDialog):
         else:
             self.proxy, self.proxy_mask = image, mask
         self._setup()
+        if preserve_mask:
+            # Do not soften an existing matte a second time on reopen.
+            self.feather.setValue(0)
         self._request()
 
     def _pixels(self, low, high, value):

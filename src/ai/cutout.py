@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from ..core.runtime import low_memory
+from ..utils.pixels import blend_pixels, open_still, oriented_8bit
 from ..utils.publication import write_new
 
 
@@ -75,7 +76,7 @@ def _soften(array, radius):
 
 
 def refine_mask(mask, options, strokes=(), scale=1.0):
-    """Replay local brush edits on the binary selection before edge processing."""
+    """Replay local brush edits on an 8-bit selection before edge processing."""
     if mask.ndim != 2 or mask.dtype != np.uint8 or not mask.size:
         raise ValueError("需要非空的 8 位单通道选区")
     alpha = cv2.bitwise_not(mask) if options.invert else mask
@@ -133,30 +134,19 @@ def _nearby_colors(image, alpha, radius, rect, *, foreground=False):
     return np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
 
 
-def _mix(src, background, alpha):
-    weight = alpha[..., None].astype(np.uint16)
-    return ((src * weight + background * (255 - weight) + 127) // 255).astype(np.uint8)
-
-
 def load_backdrop(options, shape, rect=None):
     """Cover the original canvas without distortion. Decode only the output crop when feasible."""
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     if not options.photo:
         raise ValueError("请先选择背景照片")
     h, w = shape
     x, y, right, bottom = rect or (0, 0, w, h)
-    with Image.open(options.photo) as source:
-        if getattr(source, "n_frames", 1) != 1:
-            raise ValueError("请选择单帧背景图片")
+    with open_still(options.photo) as source:
         orientation = source.getexif().get(274)
         if source.format == "JPEG":
             source.draft("RGB", (h, w) if orientation in (5, 6, 7, 8) else (w, h))
-        image = (
-            ImageOps.exif_transpose(source) if orientation in range(2, 9) else source
-        )
-        if image.mode.startswith("I;16"):
-            image = Image.fromarray((np.asarray(image) >> 8).astype(np.uint8))
+        image = oriented_8bit(source, orientation)
         transparent = "A" in image.getbands() or "transparency" in image.info
         mode = "RGBA" if transparent else "RGB"
         if image.mode != mode:
@@ -228,7 +218,7 @@ def composite(image, alpha, options, *, backdrop=None, cancelled=lambda: False):
                     image, alpha, 2 * options.feather + 1, rect, foreground=True
                 )
                 strength = cv2.add(255 - a, 255 - a)
-                src = _mix(interior, src, strength)
+                src = blend_pixels(interior, src, strength)
             if transparent:
                 # Do not leak the original background in fully transparent pixels.
                 dst.fill(0)
@@ -245,7 +235,7 @@ def composite(image, alpha, options, *, backdrop=None, cancelled=lambda: False):
                     background = dst
                 else:
                     background = _nearby_colors(image, alpha, options.blur, rect)
-                dst[:] = _mix(src, background, a)
+                dst[:] = blend_pixels(src, background, a)
     return output
 
 

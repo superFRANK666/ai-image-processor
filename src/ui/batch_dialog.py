@@ -3,7 +3,7 @@
 from collections import Counter
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QImage, QPainter, QPixmap
+from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -28,7 +28,7 @@ from ..core.batch import FORMATS, ExportOptions
 from .batch_queue import BatchQueue, BatchWorker
 from .image_picker_dialog import pick_images
 from .recipe_bar import add_recipes
-from .ui_utils import WheelBlocker
+from .ui_utils import WheelBlocker, checkerboard, display_image
 
 
 class ExportPreview(QLabel):
@@ -39,6 +39,7 @@ class ExportPreview(QLabel):
         self.setAlignment(Qt.AlignCenter)
         self.setTextFormat(Qt.PlainText)
         self.setStyleSheet("background: #15191e; color: #aab5c1; border-radius: 4px;")
+        self.checker = checkerboard()
         self.frame = None
         self.reset()
 
@@ -49,11 +50,7 @@ class ExportPreview(QLabel):
         self.update()
 
     def display(self, array):
-        h, w, channels = array.shape
-        if channels == 4:
-            array = array[:, :, [2, 1, 0, 3]].copy()
-        fmt = QImage.Format_RGBA8888 if channels == 4 else QImage.Format_BGR888
-        self.frame = QPixmap.fromImage(QImage(array.data, w, h, array.strides[0], fmt))
+        self.frame = QPixmap.fromImage(display_image(array))
         self.setText("")
         self.update()
 
@@ -66,6 +63,8 @@ class ExportPreview(QLabel):
             rect.moveCenter(self.rect().center())
             with QPainter(self) as painter:
                 painter.setRenderHint(QPainter.SmoothPixmapTransform)
+                if self.frame.hasAlphaChannel():
+                    painter.drawTiledPixmap(rect, self.checker)
                 painter.drawPixmap(rect, self.frame)
 
 

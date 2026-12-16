@@ -11,6 +11,7 @@ import numpy as np
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 from ..utils.image_io import imread as imread_safe, imwrite as imwrite_safe
+from ..utils.pixels import checked_selection, output_pixels, read_pixels, read_selection
 
 from PySide6.QtWidgets import (
     QMainWindow,
@@ -88,6 +89,8 @@ class MainWindow(QMainWindow):
 
         # 初始化组件
         self.current_image: Optional[np.ndarray] = None
+        # The grading pipeline changes BGR only. Every history entry shares this plane.
+        self.current_alpha: Optional[np.ndarray] = None
         self.original_image: Optional[np.ndarray] = None
         self.current_file_path: Optional[str] = None
         self.thread: Optional[ProcessingThread] = None
@@ -472,6 +475,8 @@ class MainWindow(QMainWindow):
         self.agi_panel.object_box_selected.connect(self._on_object_box_selected)
         self.agi_panel.object_path_selected.connect(self._on_object_path_selected)
         self.agi_panel.cutout_requested.connect(self.open_cutout)
+        self.agi_panel.import_mask_requested.connect(self._import_mask)
+        self.agi_panel.alpha_requested.connect(self._select_alpha)
         self.agi_panel.selection_cleared.connect(self._clear_selection)
         self.agi_panel.generate_object_3d_requested.connect(self._on_generate_object_3d)
         self.agi_panel.generate_multiview_3d_requested.connect(
@@ -552,18 +557,19 @@ class MainWindow(QMainWindow):
             return
         self.color_panel._debounce_timer.stop()
         self._start(
-            lambda: imread_safe(file_path),
-            lambda image: self._opened(image, file_path),
+            lambda: read_pixels(file_path),
+            lambda pixels: self._opened(pixels[0], file_path, pixels[1]),
             "打开图片",
         )
 
-    def _opened(self, image, path):
+    def _opened(self, image, path, alpha=None):
         if image is None:
             QMessageBox.warning(self, "打开失败", "无法读取图片，请检查文件格式和权限")
             return
         self.compare_btn.setChecked(False)
         self.toggle_compare(False)
         self.current_file_path = path
+        self.current_alpha = alpha
         self.original_image = image
         self._saved_image = weakref.ref(image)
         self._history_stack.clear()
@@ -575,16 +581,19 @@ class MainWindow(QMainWindow):
 
     def _update_info(self):
         h, w = self.current_image.shape[:2]
-        self.image_info_label.setText(f"{Path(self.current_file_path).name} | {w}×{h}")
+        suffix = " · 透明通道" if self.current_alpha is not None else ""
+        self.image_info_label.setText(f"{Path(self.current_file_path).name} | {w}×{h}{suffix}")
 
     def _display(self, image, params):
         self.current_image = image
         self.setWindowModified(self._saved_image is not None and self._saved_image() is not image)
         self.color_panel.setEnabled(True)
         self._current_params = params
-        self.image_viewer.set_image(image)
-        self.color_panel.tone.set_image(image, original=image is self.original_image)
-        self.agi_panel.set_image(image)
+        self.image_viewer.set_image(image, self.current_alpha)
+        self.color_panel.tone.set_image(
+            image, original=image is self.original_image, alpha=self.current_alpha
+        )
+        self.agi_panel.set_image(image, self.current_alpha)
         if params is None:
             self.color_panel.reset_params()
         else:
@@ -600,11 +609,12 @@ class MainWindow(QMainWindow):
     def save_image_as(self):
         if self.current_image is None:
             return
+        jpeg = "JPEG 白底" if self.current_alpha is not None else "JPEG"
         path, selected = QFileDialog.getSaveFileName(
             self,
             "另存为",
             "",
-            "PNG (*.png);;JPEG (*.jpg *.jpeg);;WebP (*.webp);;TIFF (*.tiff)",
+            f"PNG (*.png);;{jpeg} (*.jpg *.jpeg);;WebP (*.webp);;TIFF (*.tiff)",
         )
         if path:
             if not Path(path).suffix:
@@ -621,6 +631,8 @@ class MainWindow(QMainWindow):
 
     def _save(self, path):
         image = self.current_image
+        alpha = self.current_alpha
+        ext = Path(path).suffix.lower()
 
         def saved(ok):
             if not ok:
@@ -632,9 +644,13 @@ class MainWindow(QMainWindow):
             self._saved_image = weakref.ref(image)
             self.setWindowModified(False)
             self._update_info()
-            self.statusbar.showMessage(f"已保存到 {path}", 3000)
+            flattened = alpha is not None and ext in (".jpg", ".jpeg", ".bmp")
+            message = "已合成白底并保存到" if flattened else "已保存到"
+            self.statusbar.showMessage(f"{message} {path}", 3000)
 
-        self._start(lambda: imwrite_safe(path, image), saved, "保存图片")
+        self._start(
+            lambda: imwrite_safe(path, output_pixels(image, alpha, ext)), saved, "保存图片"
+        )
 
     def _update_actions(self):
         idle = self.thread is None
@@ -675,7 +691,8 @@ class MainWindow(QMainWindow):
     def toggle_compare(self, checked: bool):
         """切换对比视图"""
         if checked and self.original_image is not None:
-            self.image_viewer.set_compare_mode(self.original_image, self.current_image)
+            # The viewer already owns the current side of the comparison.
+            self.image_viewer.set_compare_mode(self.original_image, None, self.current_alpha)
         else:
             self.image_viewer.set_compare_mode(None, None)
 
@@ -1037,28 +1054,45 @@ class MainWindow(QMainWindow):
             else:
                 camera.release_image()
 
+    def _import_mask(self):
+        if self.current_image is None or not self._idle():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入同尺寸蒙版", str(Path(self.current_file_path).parent),
+            "图片 (*.png *.webp *.tiff *.tif *.bmp *.jpg *.jpeg)",
+        )
+        if path:
+            shape = self.current_image.shape[:2]
+            self._start(lambda: read_selection(path, shape), self._use_selection, "导入蒙版")
+
+    def _select_alpha(self):
+        alpha = self.current_alpha
+        if alpha is not None:
+            self._start(lambda: checked_selection(alpha), self._use_selection, "读取透明通道")
+
+    def _use_selection(self, mask):
+        camera = self.model_manager.get_model("agi_camera")
+        if camera is not None:
+            camera.use_selection(self.current_image, mask)
+        self.agi_panel.update_selection_preview(mask, preserve=True)
+        self.agi_panel.set_selection_result(True)
+        self.statusbar.showMessage("已更新主体选区，可继续抠图或生成 3D", 4000)
+
     def open_cutout(self):
         from .cutout_dialog import CutoutDialog
 
         if not self._idle():
             return
-        camera = self.model_manager.get_model("agi_camera")
-        if (
-            camera is None
-            or self.current_image is None
-            or camera.current_image is not self.current_image
-            or camera.current_mask is None
-            or not self.agi_panel._has_selection
-        ):
+        mask = self.agi_panel.selection
+        if self.current_image is None or mask is None:
             self.statusbar.showMessage("请先在相机面板选择主体", 3000)
             return
         dialog = CutoutDialog(
-            self.current_image, camera.current_mask, self.current_file_path, self
+            self.current_image, mask, self.current_file_path, self,
+            preserve_mask=self.agi_panel.preserve_mask,
         )
         if self._run_tool(dialog) and dialog.selection is not None:
-            camera.current_mask = dialog.selection
-            self.agi_panel.update_selection_preview(dialog.selection)
-            self.statusbar.showMessage("已更新主体选区，可继续抠图或生成 3D", 4000)
+            self._use_selection(dialog.selection)
 
     def _on_object_selected(self, x, y):
         self._segment("select_object_at_point", x, y)
@@ -1090,15 +1124,21 @@ class MainWindow(QMainWindow):
         self.statusbar.showMessage("物体分割失败", 3000)
 
     def _on_generate_object_3d(self, params):
-        self._start(
-            lambda: self._model("agi_camera").generate_object_3d_animation(
+        image, mask = self.current_image, self.agi_panel.selection
+        if image is None or mask is None:
+            self.statusbar.showMessage("请先在相机面板选择主体", 3000)
+            return
+
+        def run():
+            camera = self._model("agi_camera")
+            camera.use_selection(image, mask)
+            return camera.generate_object_3d_animation(
                 num_frames=params["frames"],
                 rotation_axis=params["axis"],
                 depth_scale=params["depth_scale"],
-            ),
-            self._on_animation_generated,
-            "生成物体动画",
-        )
+            )
+
+        self._start(run, self._on_animation_generated, "生成物体动画")
 
     def _on_generate_multiview_3d(self, params):
         paths = list(dict.fromkeys(params.get("image_paths", [])))
