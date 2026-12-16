@@ -1,62 +1,21 @@
 import os
-import time
 import threading
 from unittest.mock import Mock
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 import pytest
 from PySide6.QtCore import QEvent
-from PySide6.QtWidgets import QApplication, QMessageBox
-from src.ai import ColorGradingParams, ColorGradingEngine, NLPColorParser
-from src.ai import image_retrieval
-from src.ui.main_window import MainWindow
+from PySide6.QtWidgets import QMessageBox
+
+from src.ai import (
+    ColorGradingEngine,
+    ColorGradingParams,
+    NLPColorParser,
+    image_retrieval,
+)
 from src.utils import image_io
 
-
-@pytest.fixture(scope="session")
-def app():
-    return QApplication.instance() or QApplication([])
-
-
-def until(app, predicate):
-    end = time.monotonic() + 6
-    while not predicate():
-        app.processEvents()
-        time.sleep(0.005)
-        assert time.monotonic() < end
-
-
-@pytest.fixture
-def db(tmp_path, monkeypatch):
-    monkeypatch.setattr(image_retrieval, "chromadb", None)
-    monkeypatch.setattr(image_retrieval, "load_encoder", None)
-    return image_retrieval.ImageIndexDatabase(tmp_path)
-
-
-@pytest.fixture
-def editor(app, tmp_path, monkeypatch, db):
-    from src.ui import recipe_bar
-    from src.core.recipes import RecipeStore
-
-    monkeypatch.setattr(
-        recipe_bar, "RecipeStore", lambda _: RecipeStore(tmp_path / "recipes")
-    )
-    monkeypatch.setattr(MainWindow, "_create_image_db", lambda self: db)
-    window = MainWindow()
-    window.show()
-    path = tmp_path / "原图.png"
-    assert image_io.imwrite(path, np.full((48, 80, 3), 63, np.uint8))
-    window.load_image(str(path))
-    until(app, lambda: window.thread is None)
-    assert window.current_image is not None
-    yield window
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
-    window.close()
-    until(app, lambda: not window.isVisible())
-    window.deleteLater()
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
+from .gui import until
 
 
 def test_atomic_save(tmp_path, monkeypatch):
@@ -209,7 +168,8 @@ def test_copy_paste(app, editor):
 
 def test_cpu_animation_and_gif(tmp_path):
     from PIL import Image
-    from src.ai import Image3DGenerator, Animation3DRenderer
+
+    from src.ai import Animation3DRenderer, Image3DGenerator
 
     image = np.zeros((24, 24, 3), np.uint8)
     image[:, :, 2] = 255
@@ -334,6 +294,7 @@ def test_recipe_controls_preserve_curve_and_precision(
     app, editor, tmp_path, monkeypatch
 ):
     from PySide6.QtWidgets import QFileDialog, QInputDialog
+
     from src.core.recipes import RecipeStore, read_recipe
 
     bar = editor.color_panel.recipes
@@ -427,6 +388,7 @@ def test_export_cancel_and_dialog_close(
     app, editor, export_dialog, tmp_path, monkeypatch, close
 ):
     from pathlib import Path
+
     from src.core import batch
 
     dialog = export_dialog
@@ -460,6 +422,7 @@ def test_queued_export_waits_for_preview_and_ignores_old_settings(
     app, editor, export_dialog, monkeypatch
 ):
     from pathlib import Path
+
     from src.ui import batch_queue
 
     dialog = export_dialog

@@ -283,6 +283,25 @@ def get_dark_style() -> str:
         border-color: #0078d4;
     }
 
+    QSpinBox:disabled, QDoubleSpinBox:disabled {
+        color: #848d96;
+        background: #2b2e31;
+    }
+
+    QCheckBox::indicator {
+        width: 15px;
+        height: 15px;
+        border-radius: 3px;
+        border: 1px solid #687889;
+        background: #303740;
+    }
+
+    QCheckBox::indicator:checked {
+        image: url("@icons/check.svg");
+        border-color: #70caff;
+        background: #14639e;
+    }
+
     QSpinBox::up-button, QDoubleSpinBox::up-button,
     QSpinBox::down-button, QDoubleSpinBox::down-button {
         background: #4a4a4a;

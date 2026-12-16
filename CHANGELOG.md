@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Refine a local subject selection with brushes, feathering and edge colour cleanup.
+- Export transparent cutouts, masks or new backgrounds and share the edited selection with the 3D workflow.
+- Limit CPU GrabCut resolution and composite the selection overlay at display size.
 - Edit a master tone curve over a sampled luminance or RGB histogram.
 - Save local recipes, share versioned JSON, and reproduce grain consistently across renders.
 - Export photos from folders and the library with a preview, progress, cancellation and retry.

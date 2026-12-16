@@ -131,6 +131,11 @@ class ObjectSegmenter:
         Args:
             image: 输入图像 (BGR格式)
         """
+        if self.predictor is None:
+            self.current_image = image
+            self._original_size = image.shape[:2]
+            return
+
         # 计算图像哈希，避免重复处理同一图像
         import hashlib
         image_hash = (image.shape, hashlib.md5(np.ascontiguousarray(image)).digest())
@@ -142,9 +147,6 @@ class ObjectSegmenter:
         self.current_image = image
         self._cached_image_hash = None
         self._original_size = image.shape[:2]  # (H, W)
-
-        if self.predictor is None:
-            return
 
         # 智能缩放: 大图自动缩小提速
         h, w = image.shape[:2]
@@ -172,6 +174,17 @@ class ObjectSegmenter:
             self.device = "cpu"
             self.predictor.set_image(rgb_image)
         self._cached_image_hash = image_hash
+
+    def _full_mask(self, mask):
+        # Convert before multiplying. bool * 255 otherwise promotes to a full
+        # int64 image, which is expensive for high-resolution selections.
+        pixels = (mask != 0).astype(np.uint8) * np.uint8(255)
+        h, w = self._original_size
+        if pixels.shape != (h, w):
+            pixels = cv2.resize(pixels, (w, h), interpolation=cv2.INTER_LINEAR)
+            cv2.threshold(pixels, 127, 255, cv2.THRESH_BINARY, dst=pixels)
+        self.last_backend = "MobileSAM"
+        return pixels
 
     def segment_at_point(self, x: int, y: int) -> Optional[np.ndarray]:
         """
@@ -209,20 +222,7 @@ class ObjectSegmenter:
 
             # 选择得分最高的掩码
             best_idx = np.argmax(scores)
-            mask = masks[best_idx]
-
-            # 上采样: 将掩码恢复到原始图像尺寸
-            if self._image_scale != 1.0:
-                original_h, original_w = self._original_size
-                mask = cv2.resize(
-                    mask.astype(np.uint8),
-                    (original_w, original_h),
-                    interpolation=cv2.INTER_LINEAR
-                ) > 0.5  # 二值化
-
-            # 转换为0-255
-            self.last_backend = "MobileSAM"
-            return (mask * 255).astype(np.uint8)
+            return self._full_mask(masks[best_idx])
 
         except Exception as e:
             print(f"分割失败: {e}")
@@ -263,19 +263,7 @@ class ObjectSegmenter:
             )
 
             best_idx = np.argmax(scores)
-            mask = masks[best_idx]
-
-            # 上采样: 将掩码恢复到原始图像尺寸
-            if self._image_scale != 1.0:
-                original_h, original_w = self._original_size
-                mask = cv2.resize(
-                    mask.astype(np.uint8),
-                    (original_w, original_h),
-                    interpolation=cv2.INTER_LINEAR
-                ) > 0.5
-
-            self.last_backend = "MobileSAM"
-            return (mask * 255).astype(np.uint8)
+            return self._full_mask(masks[best_idx])
 
         except Exception as e:
             print(f"框选分割失败: {e}")
@@ -344,22 +332,7 @@ class ObjectSegmenter:
             )
 
             best_idx = np.argmax(scores)
-            mask = masks[best_idx]
-
-            # 上采样回原始尺寸
-            if self._image_scale != 1.0:
-                original_h, original_w = self._original_size
-                mask = cv2.resize(
-                    mask.astype(np.uint8),
-                    (original_w, original_h),
-                    interpolation=cv2.INTER_LINEAR
-                ) > 0.5
-
-            # 与路径掩码取交集（只保留路径内的部分）
-            mask = mask & (path_mask > 0)
-
-            self.last_backend = "MobileSAM"
-            return (mask * 255).astype(np.uint8)
+            return cv2.bitwise_and(self._full_mask(masks[best_idx]), path_mask)
 
         except Exception as e:
             print(f"SAM路径分割失败: {e}")
@@ -397,71 +370,35 @@ class ObjectSegmenter:
         h, w = self.current_image.shape[:2]
 
         # 使用点击点周围的区域作为前景提示
-        rect_size = min(w, h) // 4
-        x1 = max(0, x - rect_size)
-        y1 = max(0, y - rect_size)
-        x2 = min(w, x + rect_size)
-        y2 = min(h, y + rect_size)
-
-        # GrabCut
-        mask = np.zeros((h, w), dtype=np.uint8)
-        bgd_model = np.zeros((1, 65), dtype=np.float64)
-        fgd_model = np.zeros((1, 65), dtype=np.float64)
-
-        rect = (x1, y1, x2 - x1, y2 - y1)
-
-        try:
-            cv2.grabCut(self.current_image, mask, rect, bgd_model, fgd_model, 5, cv2.GC_INIT_WITH_RECT)
-            # 将可能的前景和确定的前景合并
-            result_mask = np.where((mask == 2) | (mask == 0), 0, 255).astype(np.uint8)
-            return result_mask
-        except Exception as e:
-            print(f"GrabCut分割失败: {e}")
-            return None
+        radius = max(1, min(w, h) // 4)
+        return self._segment_traditional_box(x - radius, y - radius, x + radius, y + radius)
 
     def _segment_traditional_box(self, x1: int, y1: int, x2: int, y2: int) -> Optional[np.ndarray]:
-        """
-        使用矩形框的传统分割方法（当SAM不可用时的回退方案）
-        使用GrabCut算法，以用户框选的区域作为初始化
-        
-        Args:
-            x1, y1: 框的左上角
-            x2, y2: 框的右下角
-        
-        Returns:
-            分割掩码，或None如果失败
-        """
+        """Bound GrabCut's graph on CPU-only installations, then restore original geometry."""
         if self.current_image is None:
             return None
-
         h, w = self.current_image.shape[:2]
-        
-        # 确保坐标在有效范围内
-        x1 = max(0, min(x1, w - 1))
-        y1 = max(0, min(y1, h - 1))
-        x2 = max(x1 + 1, min(x2, w))
-        y2 = max(y1 + 1, min(y2, h))
-        
-        # GrabCut需要的矩形格式 (x, y, width, height)
-        rect = (x1, y1, x2 - x1, y2 - y1)
-        
-        # 初始化掩码和模型
-        mask = np.zeros((h, w), dtype=np.uint8)
-        bgd_model = np.zeros((1, 65), dtype=np.float64)
-        fgd_model = np.zeros((1, 65), dtype=np.float64)
-        
-        try:
-            # 使用矩形框初始化GrabCut
-            cv2.grabCut(self.current_image, mask, rect, bgd_model, fgd_model, 
-                       5, cv2.GC_INIT_WITH_RECT)
-            
-            # 将可能的前景(2)和确定的前景(3)设为255，背景设为0
-            result_mask = np.where((mask == 2) | (mask == 0), 0, 255).astype(np.uint8)
-            return result_mask
-            
-        except Exception as e:
-            print(f"GrabCut框选分割失败: {e}")
+        image = limited_image(self.current_image, 640 if low_memory() else 1024)
+        sh, sw = image.shape[:2]
+        x1, x2 = sorted((max(0, min(w, x1)), max(0, min(w, x2))))
+        y1, y2 = sorted((max(0, min(h, y1)), max(0, min(h, y2))))
+        left, top = int(x1 * sw / w), int(y1 * sh / h)
+        right, bottom = math.ceil(x2 * sw / w), math.ceil(y2 * sh / h)
+        if (right - left) * (bottom - top) == sw * sh:
+            left, top, right, bottom = 1, 1, sw - 1, sh - 1
+        if (right - left) < 2 or (bottom - top) < 2:
             return None
+        rect = (left, top, right - left, bottom - top)
+        mask = np.zeros((sh, sw), dtype=np.uint8)
+        try:
+            cv2.grabCut(image, mask, rect, None, None, 5, cv2.GC_INIT_WITH_RECT)
+        except cv2.error:
+            logger.warning("GrabCut 分割失败", exc_info=True)
+            return None
+        mask = (mask & 1) * np.uint8(255)
+        if (sh, sw) != (h, w):
+            mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        return mask
 
     def extract_object(self, image: np.ndarray, mask: np.ndarray) -> np.ndarray:
         """
@@ -1094,6 +1031,14 @@ class AGICamera:
         self.current_mask = None
         self.segmenter.set_image(image)
         self.current_image = image
+
+    def release_image(self):
+        """Drop obsolete full-resolution arrays without forcing a model load."""
+        self.current_image = None
+        self.clear_selection()
+        if "segmenter" in self.__dict__:
+            self.segmenter.current_image = None
+            self.segmenter._cached_image_hash = None
 
     def select_object_at_point(self, x: int, y: int) -> Optional[np.ndarray]:
         """

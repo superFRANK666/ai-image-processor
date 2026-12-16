@@ -98,7 +98,7 @@ class MainWindow(QMainWindow):
         self._saved_image = None
         self._pending_grade = None
         self._closing = False
-        self._batch_dialog = None
+        self._tool_dialog = None
         self.setAcceptDrops(True)
         self._current_params = None  # 当前调色参数
 
@@ -276,7 +276,7 @@ class MainWindow(QMainWindow):
 
         # 调色面板
         self.color_panel = ColorGradingPanel()
-        right_panel.addTab(self.color_panel, "一句话调色")
+        right_panel.addTab(self.color_panel, "调色与曲线")
 
         # AGI相机面板 - 添加滚动区域以支持更大的预览
         self.agi_panel = AGICameraPanel()
@@ -285,7 +285,7 @@ class MainWindow(QMainWindow):
         agi_scroll.setWidget(self.agi_panel)
         agi_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         agi_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        right_panel.addTab(agi_scroll, "AGI相机")
+        right_panel.addTab(agi_scroll, "AGI 相机 · 抠图与 3D")
 
         # 图像库面板 (数据库延迟加载)
         self.library_panel = ImageLibraryPanel()
@@ -471,6 +471,8 @@ class MainWindow(QMainWindow):
         self.agi_panel.object_selected.connect(self._on_object_selected)
         self.agi_panel.object_box_selected.connect(self._on_object_box_selected)
         self.agi_panel.object_path_selected.connect(self._on_object_path_selected)
+        self.agi_panel.cutout_requested.connect(self.open_cutout)
+        self.agi_panel.selection_cleared.connect(self._clear_selection)
         self.agi_panel.generate_object_3d_requested.connect(self._on_generate_object_3d)
         self.agi_panel.generate_multiview_3d_requested.connect(
             self._on_generate_multiview_3d
@@ -518,16 +520,23 @@ class MainWindow(QMainWindow):
     def batch_export(self, paths=()):
         from .batch_dialog import BatchDialog
 
-        if not self._idle() or self._batch_dialog is not None:
+        if not self._idle():
             return
         if self.color_panel._debounce_timer.isActive():
             self.statusbar.showMessage("正在更新调色预览，请完成后重试", 2500)
             return
-        dialog = self._batch_dialog = BatchDialog(self, paths)
+        self._run_tool(BatchDialog(self, paths))
+
+    def _run_tool(self, dialog):
+        self._tool_dialog = dialog
         try:
-            dialog.exec()
+            return dialog.exec()
         finally:
-            self._batch_dialog = None
+            # Application shutdown can unwind a nested event loop directly.
+            if dialog.worker is not None:
+                dialog.worker.requestInterruption()
+                dialog.worker.wait()
+            self._tool_dialog = None
             dialog.deleteLater()
 
     def _may_discard(self):
@@ -671,7 +680,7 @@ class MainWindow(QMainWindow):
             self.image_viewer.set_compare_mode(None, None)
 
     def _idle(self):
-        if self.thread is not None or self._closing:
+        if self.thread is not None or self._closing or self._tool_dialog is not None:
             self.statusbar.showMessage("当前任务仍在处理，请稍后重试", 2500)
             return False
         return True
@@ -1006,14 +1015,50 @@ class MainWindow(QMainWindow):
 
         def run():
             camera = self._model("agi_camera")
-            camera.set_image(image)
+            # Published editor buffers are immutable. Reuse the encoding when
+            # refining a selection, without hashing the original again.
+            if camera.current_image is not image:
+                camera.set_image(image)
+            else:
+                camera.clear_selection()
             mask = getattr(camera, method)(*args)
             if mask is None or not mask.any():
                 return None
-            return camera.get_mask_overlay()
+            return mask
 
         if image is not None:
             self._start(run, self._on_segment_finished, "分割物体")
+
+    def _clear_selection(self):
+        camera = self.model_manager.get_model("agi_camera")
+        if camera is not None:
+            if camera.current_image is self.current_image:
+                camera.clear_selection()
+            else:
+                camera.release_image()
+
+    def open_cutout(self):
+        from .cutout_dialog import CutoutDialog
+
+        if not self._idle():
+            return
+        camera = self.model_manager.get_model("agi_camera")
+        if (
+            camera is None
+            or self.current_image is None
+            or camera.current_image is not self.current_image
+            or camera.current_mask is None
+            or not self.agi_panel._has_selection
+        ):
+            self.statusbar.showMessage("请先在相机面板选择主体", 3000)
+            return
+        dialog = CutoutDialog(
+            self.current_image, camera.current_mask, self.current_file_path, self
+        )
+        if self._run_tool(dialog) and dialog.selection is not None:
+            camera.current_mask = dialog.selection
+            self.agi_panel.update_selection_preview(dialog.selection)
+            self.statusbar.showMessage("已更新主体选区，可继续抠图或生成 3D", 4000)
 
     def _on_object_selected(self, x, y):
         self._segment("select_object_at_point", x, y)
@@ -1024,21 +1069,23 @@ class MainWindow(QMainWindow):
     def _on_object_path_selected(self, points):
         self._segment("select_object_with_path", points)
 
-    def _on_segment_finished(self, overlay):
-        if overlay is not None:
-            self.agi_panel.update_selection_preview(overlay)
+    def _on_segment_finished(self, mask):
+        if mask is not None:
+            self.agi_panel.update_selection_preview(mask)
             self.agi_panel.set_selection_result(True, "物体已选中")
             segmenter = self.model_manager.get_model("agi_camera").segmenter
             backend = segmenter.last_backend
             device = segmenter.device if backend == "MobileSAM" else "cpu"
             self.statusbar.showMessage(f"物体分割完成 · {backend} / {device.upper()}", 5000)
         else:
+            self._clear_selection()
             self.agi_panel.set_selection_result(False, "分割失败，请重试")
             self.statusbar.showMessage("物体分割失败", 3000)
 
     def _on_segment_error(self, error_msg: str):
         """分割错误回调"""
         print(f"[MainWindow] 分割错误: {error_msg}")
+        self._clear_selection()
         self.agi_panel.set_selection_result(False, f"分割失败: {error_msg}")
         self.statusbar.showMessage("物体分割失败", 3000)
 
@@ -1084,15 +1131,15 @@ class MainWindow(QMainWindow):
                 <li>一句话调色 - 自然语言智能调色</li>
                 <li>曲线与配方 - 保存效果，批量导出照片副本</li>
                 <li>图像特征检索 - 相似风格匹配</li>
-                <li>AGI相机 - 3D演示动画生成</li>
+                <li>AGI 相机 - 主体抠图、换背景与 3D 演示动画</li>
             </ul>
             <p>有本地模型时可使用语义检索和 AI 深度估计。</p>
             """,
         )
 
     def closeEvent(self, event):
-        if self._batch_dialog is not None:
-            self._batch_dialog.reject()
+        if self._tool_dialog is not None:
+            self._tool_dialog.reject()
             event.ignore()
             return
         if not self._closing and not self._may_discard():

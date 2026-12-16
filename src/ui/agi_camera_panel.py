@@ -9,7 +9,7 @@ from typing import Optional, List
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QSlider, QComboBox, QSpinBox, QFileDialog, QSizePolicy
+    QGroupBox, QSlider, QComboBox, QSpinBox, QFileDialog, QSizePolicy, QButtonGroup
 )
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QPixmap, QImage, QPainter, QColor
@@ -42,6 +42,7 @@ class ClickableImageLabel(QWidget):
         self.setMouseTracking(True)
 
         self._image = None
+        self._mask = None
         self._pixmap = None
         self._display_scale = 1.0
         self._offset_x = 0
@@ -65,11 +66,20 @@ class ClickableImageLabel(QWidget):
     def set_image(self, image: np.ndarray):
         """设置图像"""
         self._image = image
+        self._mask = None
+        self.set_selection_mode(self._selection_mode)
+        self._update_display()
+
+    def set_mask(self, mask):
+        self._mask = mask
         self._update_display()
 
     def set_selection_mode(self, mode: str):
         """设置选择模式 ('point', 'box', 或 'path')"""
         self._selection_mode = mode
+        self._press_pos = None
+        self._press_img_pos = None
+        self._is_dragging = False
         self._box_start = None
         self._box_end = None
         self._drawing_box = False
@@ -101,6 +111,14 @@ class ClickableImageLabel(QWidget):
         self._offset_y = (self.height() - new_h) // 2
 
         display_image = cv2.resize(self._image, (new_w, new_h))
+        if self._mask is not None:
+            # Composite the selection only at preview resolution.
+            mask = cv2.resize(self._mask, (new_w, new_h), interpolation=cv2.INTER_NEAREST)
+            tint = np.full_like(display_image, (255, 127, 0))
+            cv2.addWeighted(display_image, 0.5, tint, 0.5, 0, dst=tint)
+            cv2.copyTo(tint, mask, display_image)
+            outlines, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            cv2.drawContours(display_image, outlines, -1, (45, 230, 140), 1)
 
         # 如果正在绘制框选
         if self._drawing_box and self._box_start and self._box_end:
@@ -156,18 +174,20 @@ class ClickableImageLabel(QWidget):
         """鼠标按下事件"""
         if event.button() == Qt.LeftButton:
             if self._image is None:
-                print("[ClickableImageLabel] 图像未加载，忽略点击")
                 return
 
-            screen_x, screen_y = event.pos().x(), event.pos().y()
+            pos = event.position().toPoint()
+            if self._pixmap is None or not self._pixmap.rect().translated(
+                self._offset_x, self._offset_y
+            ).contains(pos):
+                return
+            screen_x, screen_y = pos.x(), pos.y()
             img_x, img_y = self._screen_to_image_coords(screen_x, screen_y)
 
             # 记录按下位置
             self._press_pos = (screen_x, screen_y)
             self._press_img_pos = (img_x, img_y)
             self._is_dragging = False
-
-            print(f"[ClickableImageLabel] 鼠标按下: 屏幕({screen_x}, {screen_y}), 图像({img_x}, {img_y}), 模式: {self._selection_mode}")
 
             # 如果是框选模式，准备框选
             if self._selection_mode == "box":
@@ -189,7 +209,7 @@ class ClickableImageLabel(QWidget):
         if self._press_pos is None or self._image is None:
             return
 
-        screen_x, screen_y = event.pos().x(), event.pos().y()
+        screen_x, screen_y = event.position().toPoint().toTuple()
 
         # 框选模式：更新框选区域
         if self._selection_mode == "box" and self._drawing_box:
@@ -224,10 +244,8 @@ class ClickableImageLabel(QWidget):
         if event.button() != Qt.LeftButton or self._press_pos is None:
             return
 
-        screen_x, screen_y = event.pos().x(), event.pos().y()
+        screen_x, screen_y = event.position().toPoint().toTuple()
         img_x, img_y = self._screen_to_image_coords(screen_x, screen_y)
-
-        print(f"[ClickableImageLabel] 鼠标释放: 模式={self._selection_mode}, 拖动={self._is_dragging}")
 
         if self._selection_mode == "box" and self._drawing_box:
             # 框选模式：发送框选信号
@@ -242,23 +260,19 @@ class ClickableImageLabel(QWidget):
                 y1, y2 = min(y1, y2), max(y1, y2)
                 # 只有当框选区域足够大时才发送信号
                 if abs(x2 - x1) > 5 and abs(y2 - y1) > 5:
-                    print(f"[ClickableImageLabel] 发送框选信号: ({x1}, {y1}) - ({x2}, {y2})")
                     self.box_selected.emit(x1, y1, x2, y2)
-                else:
-                    print("[ClickableImageLabel] 框选区域太小，忽略")
 
             self._update_display()
 
         elif self._selection_mode == "path" and self._drawing_path:
             # 划线模式：发送路径信号
             self._drawing_path = False
+            if self._path_img_points[-1] != (img_x, img_y):
+                self._path_img_points.append((img_x, img_y))
 
             if len(self._path_img_points) > 2:
                 # 闭合路径（自动连接起点和终点）
-                print(f"[ClickableImageLabel] 发送划线路径信号: {len(self._path_img_points)} 个点")
                 self.path_selected.emit(self._path_img_points.copy())
-            else:
-                print("[ClickableImageLabel] 划线路径点太少，忽略")
 
             # 清除路径显示
             self._path_points = []
@@ -269,7 +283,6 @@ class ClickableImageLabel(QWidget):
             # 点选模式：发送点选信号
             if self._press_img_pos and not self._is_dragging:
                 x, y = self._press_img_pos
-                print(f"[ClickableImageLabel] 发送点选信号: ({x}, {y})")
                 self.clicked.emit(x, y)
 
         # 重置状态
@@ -387,6 +400,8 @@ class AGICameraPanel(QWidget):
     object_selected = Signal(int, int)  # 点选物体
     object_box_selected = Signal(int, int, int, int)  # 框选物体
     object_path_selected = Signal(list)  # 划线选择物体 (路径点列表)
+    cutout_requested = Signal()
+    selection_cleared = Signal()
     generate_object_3d_requested = Signal(dict)  # 从选中物体生成3D
     generate_multiview_3d_requested = Signal(dict)  # 多视角3D重建
     export_animation_requested = Signal(object, str, int)
@@ -416,7 +431,7 @@ class AGICameraPanel(QWidget):
         layout.setSpacing(10)
 
         # 物体选择区域
-        selection_group = QGroupBox("物体选择 (点击或框选)")
+        selection_group = QGroupBox("主体选择与抠图")
         selection_layout = QVBoxLayout(selection_group)
 
         # 选择模式 - 放在图像上方
@@ -452,9 +467,18 @@ class AGICameraPanel(QWidget):
         selection_layout.addWidget(self.image_view)
 
         # 选择状态
-        self.selection_status = QLabel("提示: 点击图像中的物体进行选择")
+        self.selection_status = QLabel("点击、框选或沿主体边缘划线")
+        self.selection_status.setTextFormat(Qt.PlainText)
         self.selection_status.setStyleSheet("color: #888;")
-        selection_layout.addWidget(self.selection_status)
+        actions = QHBoxLayout()
+        actions.addWidget(self.selection_status, 1)
+        self.selection_status.setWordWrap(True)
+        self.cutout_btn = QPushButton("抠图与换背景…")
+        self.cutout_btn.setToolTip("用画笔修正选区，导出透明 PNG、纯色背景、虚化背景或蒙版")
+        self.cutout_btn.setProperty("primary", True)
+        self.cutout_btn.setEnabled(False)
+        actions.addWidget(self.cutout_btn)
+        selection_layout.addLayout(actions)
 
         layout.addWidget(selection_group)
 
@@ -631,11 +655,14 @@ class AGICameraPanel(QWidget):
             lambda v: self.depth_label.setText(f"{v/100:.2f}")
         )
 
-        # 选择模式 - 使用 toggled 信号而非 clicked，确保正确响应
-        self.point_mode_btn.toggled.connect(self._on_point_mode_toggled)
-        self.box_mode_btn.toggled.connect(self._on_box_mode_toggled)
-        self.path_mode_btn.toggled.connect(self._on_path_mode_toggled)
+        self.mode_group = QButtonGroup(self)
+        for button, mode in ((self.point_mode_btn, "point"),
+                             (self.box_mode_btn, "box"), (self.path_mode_btn, "path")):
+            self.mode_group.addButton(button)
+            button.setStyleSheet("QPushButton:checked {background: #196399; border-color: #70caff;}")
+            button.clicked.connect(lambda checked, value=mode: self.image_view.set_selection_mode(value))
         self.clear_selection_btn.clicked.connect(self._on_clear_selection)
+        self.cutout_btn.clicked.connect(lambda: self.cutout_requested.emit())
 
         # 图像点击
         self.image_view.clicked.connect(self._on_image_clicked)
@@ -662,48 +689,14 @@ class AGICameraPanel(QWidget):
         self.export_gif_btn.clicked.connect(self._export_gif)
         self.export_video_btn.clicked.connect(self._export_video)
 
-    def _on_point_mode_toggled(self, checked: bool):
-        """切换到点选模式"""
-        if checked:
-            self.box_mode_btn.blockSignals(True)
-            self.box_mode_btn.setChecked(False)
-            self.box_mode_btn.blockSignals(False)
-            self.path_mode_btn.blockSignals(True)
-            self.path_mode_btn.setChecked(False)
-            self.path_mode_btn.blockSignals(False)
-            self.image_view.set_selection_mode("point")
-            print("切换到点选模式")
-
-    def _on_box_mode_toggled(self, checked: bool):
-        """切换到框选模式"""
-        if checked:
-            self.point_mode_btn.blockSignals(True)
-            self.point_mode_btn.setChecked(False)
-            self.point_mode_btn.blockSignals(False)
-            self.path_mode_btn.blockSignals(True)
-            self.path_mode_btn.setChecked(False)
-            self.path_mode_btn.blockSignals(False)
-            self.image_view.set_selection_mode("box")
-            print("切换到框选模式")
-
-    def _on_path_mode_toggled(self, checked: bool):
-        """切换到划线模式"""
-        if checked:
-            self.point_mode_btn.blockSignals(True)
-            self.point_mode_btn.setChecked(False)
-            self.point_mode_btn.blockSignals(False)
-            self.box_mode_btn.blockSignals(True)
-            self.box_mode_btn.setChecked(False)
-            self.box_mode_btn.blockSignals(False)
-            self.image_view.set_selection_mode("path")
-            print("切换到划线模式")
-
     def _on_clear_selection(self):
         """清除选择"""
         self._has_selection = False
+        self.cutout_btn.setEnabled(False)
         self.generate_object_3d_btn.setEnabled(False)
-        self.selection_status.setText("提示: 点击图像中的物体进行选择")
+        self.selection_status.setText("点击、框选或沿主体边缘划线")
         self.selection_status.setStyleSheet("color: #888;")
+        self.selection_cleared.emit()
 
         # 恢复原始图像显示（清除选择高亮）
         if hasattr(self, '_pending_image') and self._pending_image is not None:
@@ -711,17 +704,14 @@ class AGICameraPanel(QWidget):
 
     def _on_image_clicked(self, x: int, y: int):
         """图像被点击"""
-        print(f"[AGICameraPanel] 图像点击信号发出: ({x}, {y})")
         self.object_selected.emit(x, y)
 
     def _on_box_selected(self, x1: int, y1: int, x2: int, y2: int):
         """框选区域"""
-        print(f"[AGICameraPanel] 框选信号发出: ({x1}, {y1}) - ({x2}, {y2})")
         self.object_box_selected.emit(x1, y1, x2, y2)
 
     def _on_path_selected(self, path_points: list):
         """划线路径选择"""
-        print(f"[AGICameraPanel] 划线路径信号发出: {len(path_points)} 个点")
         self.object_path_selected.emit(path_points)
 
     def _on_generate_object_3d(self):
@@ -732,16 +722,18 @@ class AGICameraPanel(QWidget):
         """设置选择结果"""
         self._has_selection = success
         self.generate_object_3d_btn.setEnabled(success)
+        self.cutout_btn.setEnabled(success)
         if success:
-            self.selection_status.setText("已选中物体 - 可以生成3D")
+            self.selection_status.setText("主体已选中，可抠图或生成 3D")
             self.selection_status.setStyleSheet("color: #4CAF50;")
         else:
+            self.image_view.set_mask(None)
             self.selection_status.setText(message or "选择失败，请重试")
             self.selection_status.setStyleSheet("color: #f44336;")
 
-    def update_selection_preview(self, image: np.ndarray):
-        """更新选择预览图像"""
-        self.image_view.set_image(image)
+    def update_selection_preview(self, mask: np.ndarray):
+        """叠加选区但不复制完整原图。"""
+        self.image_view.set_mask(mask)
 
     def _on_play_clicked(self, checked: bool):
         """播放按钮点击"""
@@ -789,9 +781,6 @@ class AGICameraPanel(QWidget):
     def showEvent(self, event):
         """面板显示事件"""
         super().showEvent(event)
-        print(f"[AGICameraPanel] showEvent - 面板现在可见")
-        print(f"[AGICameraPanel] image_view 尺寸: {self.image_view.width()}x{self.image_view.height()}")
-        print(f"[AGICameraPanel] image_view 可见: {self.image_view.isVisible()}")
         # 如果有待设置的图像，在显示后重新更新显示
         if hasattr(self, '_pending_image') and self._pending_image is not None:
             self.image_view._update_display()
