@@ -1,0 +1,62 @@
+{
+  "qwen": {
+    "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+    "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "files": {
+      "config.json": [
+        660,
+        "98d2ff8cc47488d08a2b0b3acf4eb99ef210779b42bd48605f6b8e36acdbf670"
+      ],
+      "generation_config.json": [
+        242,
+        "e558847a8b4402616f1273797b015104dc266fe4b520056fca88823ba8f8ebe6"
+      ],
+      "merges.txt": [
+        1671839,
+        "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+      ],
+      "model.safetensors": [
+        3087467144,
+        "dd924a11b4c220f385b51ffa522daea7c9f3d850e31b162bb5661df483c6d3ee"
+      ],
+      "tokenizer.json": [
+        7031645,
+        "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539"
+      ],
+      "tokenizer_config.json": [
+        7305,
+        "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"
+      ],
+      "vocab.json": [
+        2776833,
+        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      ]
+    }
+  },
+  "sam2": {
+    "repo": "facebook/sam2-hiera-tiny",
+    "revision": "7c218beaf0bb87874785f32b582f640134fc1c09",
+    "files": {
+      "config.json": [
+        5697,
+        "3239c7ecf212b1a9d9f98310c8993612335c5596a12c8cfba25e512e9dc5965b"
+      ],
+      "model.safetensors": [
+        155841672,
+        "1449035ba6ba2ed524c646da989e5cb3a9b93b97f1c1b2d474e598c3b748d99f"
+      ],
+      "preprocessor_config.json": [
+        683,
+        "6ebf229ee259368ce4a8d4f2fe893a72b053023710853e257253939e601f583d"
+      ],
+      "processor_config.json": [
+        95,
+        "f8a68e865cfad115c1c2763f3d93eca7b1c622da06da2a9273eb437fb2389b6d"
+      ],
+      "video_preprocessor_config.json": [
+        705,
+        "9fccfe5f464ec38c2f236d0e6a68e95511c80c22132fc2fa4b9f7b65f24fad95"
+      ]
+    }
+  }
+}

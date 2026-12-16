@@ -1,6 +1,7 @@
 """A read-only report for the model files, runtime and optional camera probe."""
 
 from pathlib import Path
+from typing import ClassVar
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..core.model_status import ENCODERS, LABELS
+from ..core.model_status import ENCODERS, LABELS, OPTIONAL_PROBES
 from ..utils.model_download import FILES
 
 PROBE_LABELS = {"failed": "失败", "skipped": "已跳过", "fallback": "已回退"}
@@ -26,8 +27,9 @@ PROBE_LABELS = {"failed": "失败", "skipped": "已跳过", "fallback": "已回�
 
 class ModelStatusDialog(QDialog):
     PROBE_ENCODERS = 2
+    PROBE_OPTIONAL: ClassVar = {i + 3: key for i, key in enumerate(OPTIONAL_PROBES)}
 
-    def __init__(self, result, parent=None):
+    def __init__(self, result, parent=None, *, focus=None):
         super().__init__(parent)
         self.setWindowTitle("离线模型与设备")
         self.resize(790, 562)
@@ -37,6 +39,7 @@ class ModelStatusDialog(QDialog):
         root.setSpacing(10)
         runtime = result["torch_version"]
         enabled = result["models_enabled"]
+        self._models_enabled = enabled
         device = result["preferred_device"].upper()
         label = f"Torch {runtime}" if runtime else "Torch 不可用"
         mode = "低内存模式" if result["low_memory"] else "标准模式"
@@ -92,7 +95,9 @@ class ModelStatusDialog(QDialog):
         header.setSectionResizeMode(1, QHeaderView.Stretch)
         for index, row in enumerate(self.rows):
             trial = row.get("probe")
-            state = "未实测" if row["key"] in FILES or row["key"] in ENCODERS else "—"
+            state = (
+                "未实测" if row["key"] in (*FILES, *ENCODERS, *OPTIONAL_PROBES) else "—"
+            )
             if trial:
                 state = PROBE_LABELS.get(trial["state"], trial["detail"])
             values = [row["name"], row["purpose"], LABELS[row["state"]], state]
@@ -112,6 +117,10 @@ class ModelStatusDialog(QDialog):
         self.copy_btn.clicked.connect(self._copy)
         actions.addWidget(self.copy_btn)
         actions.addStretch()
+        self.optional_btn = QPushButton()
+        self.optional_btn.hide()
+        self.optional_btn.clicked.connect(self._optional_probe)
+        actions.addWidget(self.optional_btn)
         self.encoder_btn = QPushButton("实测搜图与调色")
         self.encoder_btn.setToolTip(
             "用红蓝两幅合成图与固定短语验证中英文检索和调色语义"
@@ -143,10 +152,24 @@ class ModelStatusDialog(QDialog):
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
         self.table.currentCellChanged.connect(self._describe)
-        self.table.setCurrentCell(0, 0)
+        selected = next((i for i, r in enumerate(self.rows) if r["key"] == focus), 0)
+        self.table.setCurrentCell(selected, 0)
+
+    def _optional_probe(self):
+        key = self.rows[self.table.currentRow()]["key"]
+        for code, name in self.PROBE_OPTIONAL.items():
+            if name == key:
+                self.done(code)
+                return
 
     def _describe(self):
         row = self.rows[self.table.currentRow()]
+        self.optional_btn.setVisible(row["key"] in OPTIONAL_PROBES)
+        self.optional_btn.setText(f"实测 {row['name']}")
+        self.optional_btn.setEnabled(
+            self._models_enabled and row["state"] == "verified"
+        )
+        self.optional_btn.setToolTip("只测试选中的可选模型，不会自动下载")
         detail = row["detail"]
         if row["missing_packages"]:
             detail += "。缺少依赖 " + ", ".join(row["missing_packages"])

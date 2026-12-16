@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Add offline SAM 2 for still photos with point, box and freehand selection and a separate on-device probe.
+- Switch between distinct scored outlines without another model call. Preserve the last good mask on failure.
+- Correct strided MPS pooling in the SAM 2 encoder and support both OpenCV coordinate layouts for freehand selection.
+- Fit cutout controls on shorter displays and verify optional SAM 2 and Qwen snapshots using pinned revisions and SHA-256.
 - Add a model-free desktop mode that preserves existing semantic indexes and still supports traditional image processing.
 - Enforce serial OpenCV execution in low-memory mode on Apple GCD and report actual thread counts in diagnostics and benchmarks.
 - Defer optional 3D libraries until rendering or export. Explain decoder pixel limit failures without disabling Pillow's protections.

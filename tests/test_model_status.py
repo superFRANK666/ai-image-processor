@@ -113,14 +113,29 @@ def test_missing_interrupted_modified_and_verified(local_models):
         model_status.report(cancelled=lambda: True)
 
 
-def test_snapshot_presence_does_not_claim_verification(local_models):
+@pytest.mark.parametrize("key", ["qwen", "sam2"])
+def test_optional_models_require_matching_files(local_models, monkeypatch, key):
+    from src.utils.model_download import OPTIONAL_FILES, install_model, model_spec
+
     root, data = local_models
-    folder = root / "Qwen2.5-1.5B-Instruct"
+    entry = OPTIONAL_FILES[key]
+    files = {
+        "config.json": (2, hashlib.sha256(b"{}").hexdigest()),
+        "model.safetensors": (len(data), hashlib.sha256(data).hexdigest()),
+    }
+    monkeypatch.setitem(entry, "files", files)
+    folder, url, _ = model_spec(root, key)
+    assert url.endswith(f"/{entry['repo']}/resolve/{entry['revision']}/")
     folder.mkdir(parents=True)
     (folder / "config.json").write_text("{}")
-    assert model_status.inspect_model(root, "qwen")["state"] == "partial"
-    (folder / "model.safetensors").write_bytes(data)
-    assert model_status.inspect_model(root, "qwen")["state"] == "present"
+    assert model_status.inspect_model(root, key)["state"] == "partial"
+    weight = folder / "model.safetensors"
+    weight.write_bytes(data[::-1])
+    assert model_status.inspect_model(root, key)["state"] == "mismatch"
+    weight.write_bytes(data)
+    assert model_status.inspect_model(root, key)["state"] == "verified"
+    monkeypatch.setattr("urllib.request.urlopen", Mock(side_effect=AssertionError()))
+    install_model(root, key)
 
 
 def test_pinned_encoder_requires_complete_snapshot(local_models, monkeypatch):
@@ -158,7 +173,6 @@ def test_cli_status_never_installs_and_probe_skips_unverified(
     root, data = local_models
     install = Mock(side_effect=AssertionError("unexpected network call"))
     monkeypatch.setattr(models, "install_model", install)
-    monkeypatch.setattr(models, "snapshot", install)
     trial = Mock(return_value={"state": "passed", "detail": "ok"})
     monkeypatch.setattr(camera_probe, "probe", trial)
     assert models.main(["--json", "--camera"]) == 1

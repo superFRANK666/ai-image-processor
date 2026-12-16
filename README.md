@@ -28,7 +28,7 @@ The project is designed for local/offline usage after model download, with a PyS
 - Filter by palette, orientation, brightness or saturation in the library, picker and manager
 - Run separate synthetic camera and encoder checks with device and fallback reporting
 - 3D mesh and animation generation from images (depth + segmentation workflow)
-- Object selection with MobileSAM (point/box/path interactions)
+- Point, box and freehand selection with MobileSAM or optional SAM 2, with alternative outlines from one inference
 - Refine masks, export transparent PNGs, blur or replace the background, and reuse a corrected selection in 3D
 - Import full-size grayscale masks or reuse an existing alpha channel without running segmentation
 - Give subjects and backgrounds independent looks, swap recipes and compare against the original before exporting
@@ -106,6 +106,14 @@ python -m src.models --probe-encoders --json
 ```
 
 Use `python -m src.models --all` for the five standard models. The original checkout installer `python scripts/download_all_models.py` is also supported. Downloads resume from partial files. For Qwen, use `--only qwen` and enable the local configuration.
+
+To use SAM 2 on still photos, install Torch, torchvision and a compatible Transformers version in the same environment. Then select **SAM 2** in the camera panel. **自动** keeps MobileSAM as the default and falls back to traditional selection. See [cutout examples and benchmarks](docs/CUTOUT.md).
+
+```bash
+python -m pip install "transformers>=4.57,<5"
+python -m src.models --only sam2
+python -m src.models --probe sam2 --json
+```
 
 Source and editable installs keep the existing project directories. Wheel installs use per-user storage. Set `AIP_HOME` to change the workspace or `AIP_MODELS_DIR` to share weights across installations. See the [offline diagnostic guide](docs/MODELS.md) for paths, verification levels and exit codes.
 

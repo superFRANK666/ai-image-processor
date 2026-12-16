@@ -4,12 +4,18 @@ from importlib.util import find_spec
 from pathlib import Path
 from time import perf_counter
 
-from ..utils.model_download import ENCODER_FILES, FILES, matches
+from ..utils.model_download import (
+    ENCODER_FILES,
+    FILES,
+    OPTIONAL_FILES,
+    matches,
+    model_spec,
+)
 from .config import APP_HOME, IMAGE_INDEX_DIR, MODELS_DIR
 
 ENCODERS = {key: item["repo"] for key, item in ENCODER_FILES.items()}
-OPTIONAL = {"qwen": "Qwen/Qwen2.5-1.5B-Instruct", "sam2": "facebook/sam2-hiera-tiny"}
-SNAPSHOTS = {**ENCODERS, **OPTIONAL}
+OPTIONAL = {key: item["repo"] for key, item in OPTIONAL_FILES.items()}
+OPTIONAL_PROBES = ("sam2",)
 MODELS = {
     "mobile-sam": ("MobileSAM", "主体分割", ("torch", "torchvision", "timm")),
     "depth-anything-small": ("Depth Anything", "单图深度", ("torch", "transformers")),
@@ -17,11 +23,10 @@ MODELS = {
     "multilingual": ("多语言 CLIP", "中文搜图，需 CLIP", ("sentence_transformers",)),
     "minilm": ("MiniLM", "语义调色", ("sentence_transformers",)),
     "qwen": ("Qwen 2.5", "可选，需启用配置", ("torch", "transformers")),
-    "sam2": ("SAM 2", "仅供下载，未接入相机", ()),
+    "sam2": ("SAM 2", "可选，静态照片分割", ("torch", "torchvision", "transformers")),
 }
 LABELS = {
     "verified": "SHA-256 通过",
-    "present": "发现配置与权重",
     "missing": "未安装",
     "partial": "文件不完整",
     "mismatch": "与标准版本不同",
@@ -29,8 +34,7 @@ LABELS = {
 }
 
 
-def _pinned(folder, key, cancelled):
-    files = FILES[key][1] if key in FILES else ENCODER_FILES[key]["files"]
+def _pinned(folder, files, cancelled):
     total = sum(size for size, _ in files.values())
     received = 0
     missing, different, parts = [], [], []
@@ -75,37 +79,27 @@ def _pinned(folder, key, cancelled):
     }
 
 
-def _snapshot(folder):
-    if not folder.exists():
-        return {"state": "missing", "detail": "当前目录中未发现模型"}
-    config = any((folder / name).is_file() for name in ("config.json", "modules.json"))
-    weights = any(
-        p.is_file() and p.stat().st_size for p in folder.rglob("*.safetensors")
-    )
-    if config and weights:
-        return {"state": "present", "detail": "仅检查配置和权重是否存在，未验证完整性"}
-    return {"state": "partial", "detail": "缺少模型配置或 safetensors 权重"}
-
-
 def inspect_model(root, key, *, cancelled=lambda: False):
     name, purpose, packages = MODELS[key]
-    folder = Path(root) / (key if key in FILES else SNAPSHOTS[key].split("/")[-1])
+    folder, _, files = model_spec(root, key)
     try:
-        info = (
-            _pinned(folder, key, cancelled)
-            if key in FILES or key in ENCODERS
-            else _snapshot(folder)
-        )
+        info = _pinned(folder, files, cancelled)
     except InterruptedError:
         raise
     except OSError as exc:
         info = {"state": "unreadable", "detail": str(exc)}
+    missing = [p for p in packages if find_spec(p) is None]
+    if key == "sam2" and "transformers" not in missing:
+        spec = find_spec("transformers")
+        locations = getattr(spec, "submodule_search_locations", ()) or ()
+        if not any((Path(folder) / "models/sam2").is_dir() for folder in locations):
+            missing.append("transformers>=4.57,<5")
     return {
         "key": key,
         "name": name,
         "purpose": purpose,
         "path": str(folder),
-        "missing_packages": [p for p in packages if find_spec(p) is None],
+        "missing_packages": missing,
         **info,
     }
 
@@ -133,6 +127,7 @@ def report(
     *,
     probe_camera=False,
     probe_encoders=False,
+    probe_optional=None,
     cancelled=lambda: False,
     progress=None,
 ):
@@ -166,7 +161,9 @@ def report(
             raise InterruptedError()
         key = row["key"]
         if not (
-            (probe_camera and key in FILES) or (probe_encoders and key in ENCODERS)
+            (probe_camera and key in FILES)
+            or (probe_encoders and key in ENCODERS)
+            or (key == probe_optional and key in OPTIONAL_PROBES)
         ):
             continue
         if not enabled:
@@ -176,7 +173,7 @@ def report(
                 "state": "skipped",
                 "detail": "未通过标准文件校验，已跳过",
             }
-        elif key in FILES:
+        elif key in FILES or key == "sam2":
             from .camera_probe import probe
 
             row["probe"] = probe(key, device)

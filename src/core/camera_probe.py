@@ -15,23 +15,24 @@ def scene():
     return image
 
 
-def _segment(image, use_gpu):
+def _segment(image, use_gpu, backend="mobile-sam"):
     from ..ai.agi_camera import ObjectSegmenter
 
-    model = ObjectSegmenter(use_gpu=use_gpu)
+    name = "SAM 2" if backend == "sam2" else "MobileSAM"
+    model = ObjectSegmenter(use_gpu=use_gpu, backend=backend)
     if model.predictor is None:
-        raise RuntimeError("无法加载 MobileSAM，请检查 Torch、torchvision 和 timm")
+        raise RuntimeError(f"无法加载 {name}，请检查权重和模型依赖")
     model.set_image(image)
     mask = model.segment_with_box(178, 115, 424, 366)
-    if model.last_backend != "MobileSAM":
-        raise RuntimeError("MobileSAM 推理未完成，检测到传统分割回退")
+    if model.last_backend != name:
+        raise RuntimeError(f"{name} 推理未完成，检测到传统分割回退")
     if mask is None or mask.shape != image.shape[:2] or not 0 < mask.mean() < 255:
-        raise RuntimeError("MobileSAM 返回了无效选区")
+        raise RuntimeError(f"{name} 返回了无效选区")
     expected = np.zeros_like(mask)
     cv2.circle(expected, (300, 240), 116, 255, -1)
     iou = np.count_nonzero(mask & expected) / np.count_nonzero(mask | expected)
     if iou < 0.5:
-        raise RuntimeError(f"MobileSAM 未正确定位测试主体，交并比 {iou:.4f}")
+        raise RuntimeError(f"{name} 未正确定位测试主体，交并比 {iou:.4f}")
     return model.device, {"circle_iou": round(iou, 4)}
 
 
@@ -52,6 +53,10 @@ def _depth(image, use_gpu):
 
 
 def probe(key, expected):
-    run = {"mobile-sam": _segment, "depth-anything-small": _depth}[key]
+    run = {
+        "mobile-sam": _segment,
+        "sam2": lambda image, gpu: _segment(image, gpu, "sam2"),
+        "depth-anything-small": _depth,
+    }[key]
     # A fresh model per test protects the user's active image and SAM cache.
     return measured(expected, lambda: run(scene(), expected != "cpu"))

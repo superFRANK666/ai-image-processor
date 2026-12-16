@@ -71,7 +71,7 @@ class Mesh3D:
 class ObjectSegmenter:
     """
     物体分割器
-    使用MobileSAM模型从图片中分割出特定物体
+    支持 MobileSAM、SAM 2 和传统图像分割
     支持点击选择物体
 
     性能优化:
@@ -80,18 +80,24 @@ class ObjectSegmenter:
     - 多掩码输出: 选择最佳分割结果
     """
 
-    def __init__(self, use_gpu: bool = True, max_size: int = 1024):
+    def __init__(self, use_gpu: bool = True, max_size: int = 1024, *, backend="mobile-sam"):
         """
         初始化分割器
 
         Args:
             use_gpu: 是否使用GPU
             max_size: 最大图像尺寸(像素),超过会自动缩放以提速
+            backend: mobile-sam、sam2 或 grabcut
         """
+        if backend not in ("mobile-sam", "sam2", "grabcut"):
+            raise ValueError("不支持的分割方式")
+        self.backend = backend
+        self._model_label = "SAM 2" if backend == "sam2" else "MobileSAM"
         self.use_gpu = use_gpu
-        self.device = torch_device(torch, use_gpu)
+        self.device = torch_device(torch, use_gpu and backend != "grabcut")
         self.predictor = None
         self.last_backend = "traditional"
+        self._candidates = ()
         self.current_image = None
         self.max_size = max_size
 
@@ -100,11 +106,23 @@ class ObjectSegmenter:
         self._image_scale = 1.0  # 记录缩放比例
         self._original_size = None  # 原始图像尺寸
 
-        self._load_model()
+        if models_enabled() and backend != "grabcut":
+            self._load_model()
 
     def _load_model(self):
-        """加载MobileSAM模型"""
-        if not models_enabled() or not HAS_MOBILE_SAM:
+        """Load exactly one predictor. The optional SAM 2 backend is opt-in."""
+        if self.backend == "sam2":
+            from .sam2_predictor import Sam2Predictor
+
+            self.predictor = Sam2Predictor(MODELS_DIR / "sam2-hiera-tiny")
+            try:
+                self.predictor.model.to(self.device)
+            except (RuntimeError, NotImplementedError):
+                if self.device == "cpu":
+                    raise
+                self._move_to_cpu()
+            return
+        if not HAS_MOBILE_SAM:
             return
 
         model_path = MODELS_DIR / "mobile-sam" / "mobile_sam.pt"
@@ -128,6 +146,21 @@ class ObjectSegmenter:
             print("提示: 未找到MobileSAM模型")
             print("  如需安装 MobileSAM，请运行 python -m src.models --only mobile-sam")
 
+    def _move_to_cpu(self):
+        logger.warning("%s 在 %s 上推理失败，改用 CPU 重试", self._model_label, self.device)
+        self._cached_image_hash = None
+        self.predictor.reset_image()
+        self.predictor.model.to("cpu")
+        self.device = "cpu"
+
+    def release_image(self):
+        self.clear_candidates()
+        self.current_image = None
+        self._original_size = None
+        self._cached_image_hash = None
+        if self.predictor is not None:
+            self.predictor.reset_image()
+
     def set_image(self, image: np.ndarray):
         """
         设置要分割的图像（带智能缓存和缩放）
@@ -135,6 +168,7 @@ class ObjectSegmenter:
         Args:
             image: 输入图像 (BGR格式)
         """
+        self.clear_candidates()
         if self.predictor is None:
             self.current_image = image
             self._original_size = image.shape[:2]
@@ -174,11 +208,49 @@ class ObjectSegmenter:
         except (RuntimeError, NotImplementedError):
             if self.device == "cpu":
                 raise
-            logger.warning("MobileSAM 编码失败，改用 CPU 重试", exc_info=True)
-            self.predictor.model.to("cpu")
-            self.device = "cpu"
+            self._move_to_cpu()
             self.predictor.set_image(rgb_image)
         self._cached_image_hash = image_hash
+
+    def _prompt(self, **inputs):
+        def predict():
+            masks, scores, _ = self.predictor.predict(**inputs, multimask_output=True)
+            if not len(scores) or not np.isfinite(scores).all() or len(masks) != len(scores):
+                raise RuntimeError("分割模型返回了无效评分")
+            # Keep only distinct, nonempty candidates at the bounded working
+            # resolution. Expanding three masks on a 96 MP photo would cost
+            # almost 275 MiB. Expand just the one the user wants to see.
+            candidates = []
+            for index in np.argsort(-np.asarray(scores), kind="stable"):
+                mask = np.asarray(masks[index], dtype=bool)
+                if mask.any() and not any(np.array_equal(mask, m) for m in candidates):
+                    candidates.append(mask)
+            if not candidates:
+                raise RuntimeError("未找到主体，请在主体周围重新框选")
+            self._candidates = tuple(candidates)
+            return self.candidate(0)
+
+        try:
+            return predict()
+        except (RuntimeError, NotImplementedError):
+            if self.device == "cpu":
+                raise
+            # Embeddings belong to the previous device, so regenerate once.
+            self._move_to_cpu()
+            self.set_image(self.current_image)
+            return predict()
+
+    @property
+    def candidate_count(self):
+        return len(self._candidates)
+
+    def clear_candidates(self):
+        self._candidates = ()
+
+    def candidate(self, index):
+        if not 0 <= index < self.candidate_count:
+            raise ValueError("候选轮廓已失效，请重新选择主体")
+        return self._full_mask(self._candidates[index])
 
     def _full_mask(self, mask):
         # Convert before multiplying. bool * 255 otherwise promotes to a full
@@ -188,7 +260,7 @@ class ObjectSegmenter:
         if pixels.shape != (h, w):
             pixels = cv2.resize(pixels, (w, h), interpolation=cv2.INTER_LINEAR)
             cv2.threshold(pixels, 127, 255, cv2.THRESH_BINARY, dst=pixels)
-        self.last_backend = "MobileSAM"
+        self.last_backend = self._model_label
         return pixels
 
     def segment_at_point(self, x: int, y: int) -> Optional[np.ndarray]:
@@ -202,6 +274,7 @@ class ObjectSegmenter:
         Returns:
             分割掩码 (H, W), 值为0或255, 或None如果失败
         """
+        self.clear_candidates()
         self.last_backend = "traditional"
         if self.predictor is None:
             return self._segment_traditional(x, y)
@@ -218,18 +291,11 @@ class ObjectSegmenter:
             input_point = np.array([[scaled_x, scaled_y]])
             input_label = np.array([1])  # 1表示前景点
 
-            # 多掩码输出: SAM生成3个质量不同的掩码
-            masks, scores, _ = self.predictor.predict(
-                point_coords=input_point,
-                point_labels=input_label,
-                multimask_output=True  # 输出3个掩码供选择
-            )
-
-            # 选择得分最高的掩码
-            best_idx = np.argmax(scores)
-            return self._full_mask(masks[best_idx])
+            return self._prompt(point_coords=input_point, point_labels=input_label)
 
         except Exception as e:
+            if self.backend == "sam2":
+                raise
             print(f"分割失败: {e}")
             return self._segment_traditional(x, y)
 
@@ -244,6 +310,7 @@ class ObjectSegmenter:
         Returns:
             分割掩码
         """
+        self.clear_candidates()
         self.last_backend = "traditional"
         if self.predictor is None:
             # 当SAM模型不可用时，使用传统方法（GrabCut）作为回退
@@ -261,16 +328,11 @@ class ObjectSegmenter:
                 int(y2 * self._image_scale)
             ])
 
-            # 多掩码输出
-            masks, scores, _ = self.predictor.predict(
-                box=scaled_box,
-                multimask_output=True
-            )
-
-            best_idx = np.argmax(scores)
-            return self._full_mask(masks[best_idx])
+            return self._prompt(box=scaled_box)
 
         except Exception as e:
+            if self.backend == "sam2":
+                raise
             print(f"框选分割失败: {e}")
             # 失败时也尝试回退到传统方法
             return self._segment_traditional_box(x1, y1, x2, y2)
@@ -285,6 +347,7 @@ class ObjectSegmenter:
         Returns:
             分割掩码，或None如果失败
         """
+        self.clear_candidates()
         self.last_backend = "traditional"
         if self.current_image is None or len(path_points) < 3:
             return None
@@ -300,10 +363,7 @@ class ObjectSegmenter:
         """
         使用SAM模型和路径分割物体
 
-        策略：
-        1. 在路径内部采样多个点作为正样本
-        2. 在路径外部采样点作为负样本
-        3. 使用SAM的点提示进行分割
+        在路径内部采样多个前景点，并将结果裁剪到用户划定的区域。
         """
         try:
             # 创建路径掩码
@@ -314,15 +374,20 @@ class ObjectSegmenter:
             pts = np.array(path_points, dtype=np.int32)
             cv2.fillPoly(path_mask, [pts], 255)
 
-            # 在路径内部采样正样本点
-            # Sample from a bounded mask instead of materializing two int64
-            # coordinate arrays for every selected pixel in a large photo.
+            # Border points often hit the background, even when the object is
+            # fully enclosed. Sample the interior of a bounded distance map.
             small = limited_image(path_mask, 1024)
-            coords = cv2.findNonZero(small)
+            padded = cv2.copyMakeBorder(small, 1, 1, 1, 1, cv2.BORDER_CONSTANT)
+            distance = cv2.distanceTransform(padded, cv2.DIST_L2, 3)[1:-1, 1:-1]
+            interior = (distance > distance.max() * 0.5).astype(np.uint8)
+            coords = cv2.findNonZero(interior)
             if coords is None:
-                return None
-            selected = np.linspace(0, len(coords) - 1, min(10, len(coords)), dtype=int)
-            positive_points = coords[selected, 0] * [w / small.shape[1], h / small.shape[0]]
+                return path_mask
+            selected = np.linspace(0, len(coords) - 1, min(5, len(coords)), dtype=int)
+            # OpenCV returns either (N, 1, 2) or (N, 2) depending on version.
+            positive_points = coords.reshape(-1, 2)[selected] * [
+                w / small.shape[1], h / small.shape[0]
+            ]
 
             # 坐标缩放
             scaled_positive = (positive_points * self._image_scale).astype(np.int32)
@@ -330,16 +395,14 @@ class ObjectSegmenter:
             # 使用正样本点进行分割
             input_labels = np.ones(len(scaled_positive), dtype=np.int32)
 
-            masks, scores, _ = self.predictor.predict(
-                point_coords=scaled_positive,
-                point_labels=input_labels,
-                multimask_output=True
-            )
-
-            best_idx = np.argmax(scores)
-            return cv2.bitwise_and(self._full_mask(masks[best_idx]), path_mask)
+            mask = self._prompt(point_coords=scaled_positive, point_labels=input_labels)
+            # Path prompts must stay clipped to the original freehand shape.
+            self.clear_candidates()
+            return cv2.bitwise_and(mask, path_mask)
 
         except Exception as e:
+            if self.backend == "sam2":
+                raise
             print(f"SAM路径分割失败: {e}")
             return self._segment_path_traditional(path_points)
 
@@ -1019,6 +1082,7 @@ class AGICamera:
         """
         self._depth_path = depth_model_path
         self._use_gpu = use_gpu
+        self._segmentation = "mobile-sam"
         self.renderer = Animation3DRenderer(480, 360) if low_memory() else Animation3DRenderer()
         self.current_image = None
         self.current_mask = None
@@ -1029,7 +1093,15 @@ class AGICamera:
 
     @cached_property
     def segmenter(self):
-        return ObjectSegmenter(self._use_gpu)
+        return ObjectSegmenter(self._use_gpu, backend=self._segmentation)
+
+    def set_segmentation_backend(self, backend):
+        """Only keep one segmentation model resident. Retain the editable mask."""
+        if backend not in ("mobile-sam", "sam2", "grabcut"):
+            raise ValueError("不支持的分割方式")
+        if backend != self._segmentation:
+            self.__dict__.pop("segmenter", None)
+            self._segmentation = backend
 
     def set_image(self, image: np.ndarray):
         """
@@ -1048,8 +1120,16 @@ class AGICamera:
             raise ValueError("蒙版须为与当前图片同尺寸的 8 位单通道图像")
         if image is not self.current_image:
             self.release_image()
+        elif "segmenter" in self.__dict__:
+            self.segmenter.clear_candidates()
         self.current_image = image
         self.current_mask = mask
+
+    def choose_candidate(self, index):
+        if self.current_mask is None or "segmenter" not in self.__dict__:
+            raise ValueError("请先选择主体")
+        self.current_mask = self.segmenter.candidate(index)
+        return self.current_mask
 
     def _selection_segmenter(self):
         # Imported masks can reach the camera before SAM ever sees this photo.
@@ -1065,8 +1145,7 @@ class AGICamera:
         self.current_image = None
         self.clear_selection()
         if "segmenter" in self.__dict__:
-            self.segmenter.current_image = None
-            self.segmenter._cached_image_hash = None
+            self.segmenter.release_image()
 
     def select_object_at_point(self, x: int, y: int) -> Optional[np.ndarray]:
         """
@@ -1253,6 +1332,8 @@ class AGICamera:
     def clear_selection(self):
         """清除当前选择"""
         self.current_mask = None
+        if "segmenter" in self.__dict__:
+            self.segmenter.clear_candidates()
 
     def is_segmenter_available(self) -> bool:
         """检查分割器是否可用"""

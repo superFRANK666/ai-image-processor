@@ -40,6 +40,7 @@ def main():
         "--device", required=True, choices=("cpu", "mps", "cuda", "grabcut")
     )
     parser.add_argument("--sample", choices=("circle", "flower"), default="circle")
+    parser.add_argument("--model", choices=("mobile-sam", "sam2"), default="mobile-sam")
     parser.add_argument("--scale", type=int, default=1)
     parser.add_argument("--low-memory", action="store_true")
     args = parser.parse_args()
@@ -48,6 +49,8 @@ def main():
     if args.low_memory:
         os.environ["AIP_LOW_MEMORY"] = "1"
     if args.device == "grabcut":
+        if args.model == "sam2":
+            parser.error("--device grabcut cannot be combined with --model sam2")
         os.environ["AIP_NO_AI"] = "1"
     from src.core.runtime import configure_threads
 
@@ -56,11 +59,18 @@ def main():
     from src.ai.cutout import CutoutOptions, save_cutout
 
     camera = AGICamera(use_gpu=args.device not in ("cpu", "grabcut"))
+    backend = "grabcut" if args.device == "grabcut" else args.model
+    expected_backend = {
+        "mobile-sam": "MobileSAM",
+        "sam2": "SAM 2",
+        "grabcut": "traditional",
+    }[backend]
+    camera.set_segmentation_backend(backend)
     segmenter = camera.segmenter
     if args.device != "grabcut" and (
         segmenter.predictor is None or segmenter.device != args.device
     ):
-        raise RuntimeError(f"Requested MobileSAM on {args.device} is unavailable")
+        raise RuntimeError(f"Requested {expected_backend} on {args.device} is unavailable")
     image, box = inputs(args.sample)
     scale = args.scale
     if scale > 1:
@@ -69,7 +79,6 @@ def main():
     camera.set_image(image)
     mask = camera.select_object_with_box(*(v * scale for v in box))
     inferred = time.perf_counter()
-    expected_backend = "traditional" if args.device == "grabcut" else "MobileSAM"
     if segmenter.last_backend != expected_backend or (
         args.device != "grabcut" and segmenter.device != args.device
     ):

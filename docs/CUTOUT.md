@@ -2,7 +2,7 @@
 
 ## 从选区到 PNG
 
-1. 打开照片，在「AGI 相机 · 抠图与 3D」中选择主体。点选较快，框选时请在主体四周留下少量背景。划线模式会闭合轨迹。
+1. 打开照片，在「AGI 相机 · 抠图与 3D」中选择主体。点选适合明显的目标，复杂主体建议框选，在主体四周留下少量背景。划线模式会闭合轨迹，在内部取点并将结果限制在手绘区域内。
 2. 点击「抠图与换背景」。棋盘格表示透明区域。打开「在原图上显示选区」可对照原图检查被遮住的轮廓。
 3. 选择「补选」或「擦除」，按住左键涂抹，右键可以临时擦除。滚轮缩放，中键平移。撤销和重做按钮只处理画笔操作。关闭窗口会放弃未导出、也未更新到相机的修整。
 4. 边缘扩展使用原图像素，正值扩大选区，负值收缩。羽化半径设为 0 可保留硬边。换背景后出现旧底色时，可启用「清理边缘杂色」，让半透明边缘借用附近的主体色。该选项不会改变透明度。
@@ -33,6 +33,22 @@
 3. 打开「在原图上显示选区」检查过渡，用画笔或羽化调整边缘。按住「按住看原图」可在当前缩放位置对照修改前的细节。预览会缩小图像，颗粒、锐化和细小边缘以原尺寸输出为准。
 4. 点击「导出 PNG」生成副本。两套配方都从进入工具时的画面计算，再按蒙版灰度混合。白色使用主体效果，黑色使用背景效果。原文件中的透明度保持不变，完全透明处的隐藏颜色会清零。「更新选区」只返回蒙版，局部配方仅用于导出的副本。
 
+## 切换模型与候选轮廓
+
+相机面板左上角的选择只在下一次点选、框选或划线时生效。状态栏会显示实际使用的方式和设备。切换时只保留一个分割模型，已导入的蒙版无需运行任何模型。
+
+- **自动** 优先使用 MobileSAM，缺少权重时使用传统分割。
+- **传统** 直接使用 GrabCut 或手绘多边形。
+- **SAM 2** 使用可选的 Hiera Tiny 权重，仅处理静态照片。首次使用时在当前 Python 环境安装 Torch、torchvision 并执行下列命令。缺少模型或推理失败时会提示原因，保留上次有效的选区。
+
+```sh
+python -m pip install "transformers>=4.57,<5"
+python -m src.models --only sam2
+python -m src.models --probe sam2 --json
+```
+
+MobileSAM 和 SAM 2 点选或框选后，如果模型提供多个非空且不同的候选，点击「换轮廓」依次比较。编号按模型评分从高到低排列。切换只放大所选蒙版，无需再次推理。候选仅保留工作分辨率，最长边不超过 1024。划线、导入蒙版、使用透明通道、清除选择或更新手工修整后的选区时，旧候选会失效。
+
 ## 模型和限制
 
 MobileSAM 使用本地权重。缺少模型时，点选和框选使用 OpenCV GrabCut，划线模式使用手绘多边形。GrabCut 的工作图最长边为 1024，低内存模式为 640，结果再映射回原尺寸。安装相机模型及选择计算设备的方法见[性能说明](PERFORMANCE.md)。
@@ -49,6 +65,10 @@ python scripts/check_cutout.py --device mps --scale 9
 python scripts/check_cutout.py --device grabcut --scale 9 --low-memory
 python scripts/check_cutout.py --device cpu --sample flower
 python scripts/check_cutout.py --device mps --sample flower
+python scripts/check_cutout.py --model sam2 --device cpu --scale 9
+python scripts/check_cutout.py --model sam2 --device mps --scale 9
+python scripts/check_cutout.py --model sam2 --device cpu --sample flower
+python scripts/check_cutout.py --model sam2 --device mps --sample flower
 ```
 
 在 Apple M5、16 GB 内存、macOS、Python 3.9.6 上实测，使用脚本默认的原图和框选位置。
@@ -58,8 +78,12 @@ python scripts/check_cutout.py --device mps --sample flower
 | 5760 × 4320 合成图 | MobileSAM，CPU 和 MPS 分别运行 | 3,399,445 | 0.9903 |
 | 5760 × 4320 合成图 | GrabCut，低内存模式 | 3,499,524 | 0.9784 |
 | 640 × 427 花卉样图 | MobileSAM，CPU 和 MPS 分别运行 | 58,883 | 无标注 |
+| 5760 × 4320 合成图 | SAM 2，CPU 和 MPS 分别运行 | 3,419,076 | 0.9916 |
+| 640 × 427 花卉样图 | SAM 2，CPU 和 MPS 分别运行 | 59,074 | 无标注 |
 
-两张样本上，MobileSAM 的 CPU 和 MPS 蒙版分别具有相同的 SHA-256。花卉样图没有人工标注，以上结果只验证调用链和一致性。不同输入、模型版本和设备可能产生不同边缘。
+两张样本上，同一模型的 CPU 和 MPS 蒙版分别具有相同的 SHA-256。花卉样图没有人工标注，以上结果只验证调用链和一致性。不同输入、模型版本和设备可能产生不同边缘。
+
+SAM 2 使用 Torch 2.8.0 和 Transformers 4.57.6。在本机 MPS 上，图像编码器对非连续切片执行最大池化时出现数值偏差。仅在该编码器中将池化输入转换为连续布局后，640 × 480 合成图的框选交并比从 0.9954 提升至 0.9987，与 CPU 的 42,225 个选中像素逐一相同。图像编码、提示推理仍在 GPU 上执行。
 
 在同一台机器上使用 6000 × 4000 的透明渐变 PNG 运行 Qt 离屏编辑器。低内存模式下 OpenCV 报告 1 个线程。流程包含打开、调色、切换对比、采用透明通道和保存，进程峰值 RSS 为 529.0 MiB。随后在同一进程额外解码输出进行验证，峰值为 643.5 MiB。回读颜色与编辑结果逐像素相同，透明通道与输入逐像素相同。
 

@@ -17,9 +17,11 @@
 | 核对中文搜图文件 | `python -m src.models --status --only clip multilingual` |
 | 实测相机，报告设备、耗时、选区交并比和深度范围 | `python -m src.models --probe-camera --json` |
 | 实测三个编码器，报告向量维度、匹配数量和最小分差 | `python -m src.models --probe-encoders --json` |
+| 单独实测 SAM 2 的图像分割 | `python -m src.models --probe sam2 --json` |
 | 安装或续传相机权重 | `python -m src.models --camera` |
 | 安装或续传搜图和调色编码器 | `python -m src.models --only clip multilingual minilm` |
 | 安装以上五个标准模型 | `python -m src.models --all` |
+| 另装可选的 SAM 2 | `python -m src.models --only sam2` |
 
 `--status` 或 `--json` 会禁止下载。默认状态报告只提供清单，缺少可选模型也返回 0。指定 `--only`、`--camera` 或 `--all` 检查时，文件不完整或与标准版不符会返回 1。文件检查会列出未找到的 Python 包，实际加载仍可能受驱动或依赖版本影响。JSON 包含本机路径，分享前可先移除路径信息。
 
@@ -42,8 +44,12 @@
 | `clip` | 图像特征及英文文本特征 | 579 MiB |
 | `multilingual` | 多语言文本特征，中文搜图需同时安装 `clip` | 518 MiB |
 | `minilm` | 调色风格的语义匹配，缺少时沿用规则 | 476 MiB |
+| `sam2` | 可选，在相机面板主动选择，仅用于静态照片 | 149 MiB |
+| `qwen` | 可选，Qwen2.5-1.5B-Instruct 调色 | 2.89 GiB |
 
-相机清单位于 [model_download.py](../src/utils/model_download.py)，三个编码器的 32 个文件记录在 [encoder_files.json](../src/utils/encoder_files.json)。清单固定仓库版本、文件大小和 SHA-256。可选的 `qwen` 与 `sam2` 使用 Hugging Face Hub 的快照下载，状态页只检查配置和权重是否存在。Qwen 需要单独启用本地配置。当前相机使用 MobileSAM，尚未接入 SAM 2。
+相机清单位于 [model_download.py](../src/utils/model_download.py)，三个编码器的 32 个文件记录在 [encoder_files.json](../src/utils/encoder_files.json)。两个可选模型的 12 个文件记录在 [optional_files.json](../src/utils/optional_files.json)。清单固定仓库版本、文件大小和 SHA-256。`--all` 保持原有的五模型范围，另外两个模型按需单独安装。
+
+在设备自检中选择 SAM 2 所在行可单独实测。使用已验证的 Torch、torchvision 与 `transformers>=4.57,<5` 组合，操作见[主体抠图](CUTOUT.md)。只安装文件不会切换相机默认的分割方式。Qwen 需要单独启用本地配置。
 
 安装前请备份同名的自定义权重。安装器只在完整文件通过校验后替换目标。中断后再次运行同一条命令即可。大于 128 MiB 的文件会请求最多 32 MiB 的分段。服务器不支持断点时可能重新传输已接收的部分。安装器保留有效的 `.part` 进度，也会尝试复用旧版安装器中摘要相同的未完成文件。多个进程写同一文件时会排队，等待超时可稍后重试。目录中的隐藏锁文件可保留，进程结束时系统释放文件锁。
 

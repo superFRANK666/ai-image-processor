@@ -48,6 +48,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+sam2 = [
+    "transformers>=4.57.0,<5",
+]
 gpu = [
     "onnxruntime-gpu>=1.16.0",
 ]
@@ -80,7 +83,7 @@ include = ["src", "src.*"]
 
 [tool.setuptools.package-data]
 "src.ui" = ["icons/*.svg"]
-"src.utils" = ["encoder_files.json"]
+"src.utils" = ["encoder_files.json", "optional_files.json"]
 
 [tool.black]
 line-length = 100

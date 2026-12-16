@@ -290,6 +290,7 @@ class MainWindow(QMainWindow):
         agi_scroll = QScrollArea()
         agi_scroll.setWidgetResizable(True)
         agi_scroll.setWidget(self.agi_panel)
+        agi_scroll.viewport().installEventFilter(self.agi_panel)
         agi_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         agi_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         right_panel.addTab(agi_scroll, "AGI 相机 · 抠图与 3D")
@@ -492,6 +493,7 @@ class MainWindow(QMainWindow):
         self.agi_panel.object_selected.connect(self._on_object_selected)
         self.agi_panel.object_box_selected.connect(self._on_object_box_selected)
         self.agi_panel.object_path_selected.connect(self._on_object_path_selected)
+        self.agi_panel.candidate_requested.connect(self._switch_candidate)
         self.agi_panel.cutout_requested.connect(self.open_cutout)
         self.agi_panel.local_grade_requested.connect(lambda: self.open_cutout(local=True))
         self.agi_panel.import_mask_requested.connect(self._import_mask)
@@ -1092,9 +1094,11 @@ class MainWindow(QMainWindow):
 
     def _segment(self, method, *args):
         image = self.current_image
+        backend = self.agi_panel.segment_backend.currentData()
 
         def run():
             camera = self._model("agi_camera")
+            camera.set_segmentation_backend(backend)
             # Published editor buffers are immutable. Reuse the encoding when
             # refining a selection, without hashing the original again.
             if camera.current_image is not image:
@@ -1169,25 +1173,42 @@ class MainWindow(QMainWindow):
     def _on_object_path_selected(self, points):
         self._segment("select_object_with_path", points)
 
-    def _on_segment_finished(self, mask):
+    def _switch_candidate(self, index):
+        camera = self.model_manager.get_model("agi_camera")
+        if camera is not None and self.agi_panel.selection is not None:
+            self._start(
+                lambda: camera.choose_candidate(index),
+                lambda mask: self._on_segment_finished(mask, index),
+                "切换轮廓",
+            )
+
+    def _on_segment_finished(self, mask, index=0):
         if mask is not None:
             self.agi_panel.update_selection_preview(mask)
-            self.agi_panel.set_selection_result(True, "物体已选中")
             segmenter = self.model_manager.get_model("agi_camera").segmenter
+            self.agi_panel.set_selection_result(
+                True, count=segmenter.candidate_count, index=index
+            )
             backend = segmenter.last_backend
-            device = segmenter.device if backend == "MobileSAM" else "cpu"
+            device = segmenter.device if backend != "traditional" else "cpu"
+            if backend == "traditional":
+                backend = "传统分割"
             self.statusbar.showMessage(f"物体分割完成 · {backend} / {device.upper()}", 5000)
         else:
-            self._clear_selection()
-            self.agi_panel.set_selection_result(False, "分割失败，请重试")
-            self.statusbar.showMessage("物体分割失败", 3000)
+            self._on_segment_error("未找到主体，请在主体周围重新框选")
 
     def _on_segment_error(self, error_msg: str):
         """分割错误回调"""
         print(f"[MainWindow] 分割错误: {error_msg}")
-        self._clear_selection()
-        self.agi_panel.set_selection_result(False, f"分割失败: {error_msg}")
-        self.statusbar.showMessage("物体分割失败", 3000)
+        previous = self.agi_panel.selection
+        if previous is not None:
+            self._use_selection(previous)
+            self.agi_panel.selection_status.setText("已保留原选区")
+            self.statusbar.showMessage(f"分割失败，已保留原选区 · {error_msg}", 9000)
+        else:
+            self._clear_selection()
+            self.agi_panel.set_selection_result(False, f"分割失败：{error_msg}")
+            self.statusbar.showMessage("物体分割失败", 3000)
 
     def _on_generate_object_3d(self, params):
         image, mask = self.current_image, self.agi_panel.selection
@@ -1225,7 +1246,7 @@ class MainWindow(QMainWindow):
             "多视角重建",
         )
 
-    def check_models(self, *, probe=False, encoders=False, previous=None):
+    def check_models(self, *, probe=False, encoders=False, optional=None, previous=None):
         from ..core.model_status import ENCODERS, MODELS, report
         from ..utils.model_download import FILES
         from .model_status_dialog import ModelStatusDialog
@@ -1235,6 +1256,7 @@ class MainWindow(QMainWindow):
             return report(
                 probe_camera=probe,
                 probe_encoders=encoders,
+                probe_optional=optional,
                 cancelled=worker.isInterruptionRequested,
                 progress=worker.progress.emit,
             )
@@ -1244,12 +1266,13 @@ class MainWindow(QMainWindow):
             for row in result["models"]:
                 if row["state"] == "verified" and row["key"] in (previous or {}):
                     row.setdefault("probe", previous[row["key"]])
-            action = self._run_tool(ModelStatusDialog(result, self))
+            action = self._run_tool(ModelStatusDialog(result, self, focus=optional))
             if action:
                 saved = {r["key"]: r["probe"] for r in result["models"] if "probe" in r}
                 self.check_models(
                     probe=action == ModelStatusDialog.Accepted,
                     encoders=action == ModelStatusDialog.PROBE_ENCODERS,
+                    optional=ModelStatusDialog.PROBE_OPTIONAL.get(action),
                     previous=saved,
                 )
 
@@ -1258,6 +1281,8 @@ class MainWindow(QMainWindow):
             label, steps = "实测相机模型", len(FILES)
         elif encoders:
             label, steps = "实测搜图与调色", len(ENCODERS)
+        elif optional:
+            label, steps = f"实测 {MODELS[optional][0]}", 1
         self._start(inspect, present, label, len(MODELS) + steps)
 
     def show_about(self):

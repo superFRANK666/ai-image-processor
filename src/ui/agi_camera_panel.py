@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QGroupBox, QSlider, QComboBox, QSpinBox, QFileDialog, QSizePolicy, QButtonGroup
 )
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import Qt, Signal, QTimer, QEvent
 from PySide6.QtGui import QPixmap, QImage, QPainter, QColor
 import cv2
 
@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ..ai import Mesh3D
 from .ui_utils import WheelBlocker, checkerboard, display_image as to_qimage
+from ..core.runtime import models_enabled
 from ..utils.pixels import blend_pixels
 from .image_picker_dialog import pick_images
 
@@ -35,7 +36,7 @@ class ClickableImageLabel(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setMinimumSize(400, 350)  # 增大最小尺寸以便精准选择
+        self.setMinimumSize(280, 350)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)  # 允许扩展
         self.setStyleSheet("background: #1a1a1a; border: 1px solid #404040;")
 
@@ -320,7 +321,7 @@ class AnimationPreview(QLabel):
     def __init__(self):
         super().__init__()
         self.setAlignment(Qt.AlignCenter)
-        self.setMinimumSize(400, 350)  # 增大最小尺寸以便完整预览
+        self.setMinimumSize(280, 350)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)  # 允许扩展
         self.setStyleSheet("background: #1a1a1a; border: 1px solid #404040;")
 
@@ -414,6 +415,7 @@ class AGICameraPanel(QWidget):
     object_selected = Signal(int, int)  # 点选物体
     object_box_selected = Signal(int, int, int, int)  # 框选物体
     object_path_selected = Signal(list)  # 划线选择物体 (路径点列表)
+    candidate_requested = Signal(int)
     cutout_requested = Signal()
     local_grade_requested = Signal()
     import_mask_requested = Signal()
@@ -451,11 +453,27 @@ class AGICameraPanel(QWidget):
 
         # 物体选择区域
         selection_group = QGroupBox("主体选择与抠图")
+        selection_group.setStyleSheet("QPushButton {padding: 6px 9px;}")
         selection_layout = QVBoxLayout(selection_group)
 
         # 选择模式 - 放在图像上方
         mode_layout = QHBoxLayout()
-        mode_layout.addWidget(QLabel("选择模式:"))
+        self.segment_backend = QComboBox()
+        self.segment_backend.setAccessibleName("主体分割方式")
+        self.segment_backend.addItem("自动", "mobile-sam")
+        self.segment_backend.addItem("SAM 2", "sam2")
+        self.segment_backend.addItem("传统", "grabcut")
+        self.segment_backend.setToolTip(
+            "自动优先使用 MobileSAM，缺少模型时改用传统分割。\n"
+            "SAM 2 需单独安装，可从「帮助 → 离线模型与设备」检查。\n"
+            "传统模式使用 GrabCut 或手绘多边形。切换方式将在下次选取时生效。"
+        )
+        self.segment_backend.installEventFilter(self._wheel_blocker)
+        if not models_enabled():
+            self.segment_backend.setCurrentIndex(self.segment_backend.findData("grabcut"))
+            self.segment_backend.setEnabled(False)
+            self.segment_backend.setToolTip("本次启动已停用 AI 模型")
+        mode_layout.addWidget(self.segment_backend)
 
         self.point_mode_btn = QPushButton("点选")
         self.point_mode_btn.setCheckable(True)
@@ -464,6 +482,7 @@ class AGICameraPanel(QWidget):
         mode_layout.addWidget(self.point_mode_btn)
 
         self.box_mode_btn = QPushButton("框选")
+        self.box_mode_btn.setToolTip("适合复杂主体，请在边缘之外留出少量背景")
         self.box_mode_btn.setCheckable(True)
         self.box_mode_btn.setMinimumWidth(50)
         mode_layout.addWidget(self.box_mode_btn)
@@ -486,12 +505,20 @@ class AGICameraPanel(QWidget):
         selection_layout.addWidget(self.image_view)
 
         # 选择状态
-        self.selection_status = QLabel("点击、框选或沿主体边缘划线")
+        self.selection_status = QLabel("点选或划线，复杂主体建议框选")
         self.selection_status.setTextFormat(Qt.PlainText)
         self.selection_status.setStyleSheet("color: #888;")
         self.selection_status.setWordWrap(True)
         actions = QHBoxLayout()
         actions.addWidget(self.selection_status, 1)
+        self._next_candidate = 0
+        self.candidate_btn = QPushButton("换轮廓")
+        self.candidate_btn.setToolTip("切换本次分割的其他候选轮廓，无需重新推理")
+        self.candidate_btn.hide()
+        self.candidate_btn.clicked.connect(
+            lambda: self.candidate_requested.emit(self._next_candidate)
+        )
+        actions.addWidget(self.candidate_btn)
         self.import_mask_btn = QPushButton("导入蒙版…")
         self.import_mask_btn.setToolTip("使用同尺寸图片的透明通道或灰度值，保留半透明边缘")
         self.import_mask_btn.setEnabled(False)
@@ -678,8 +705,13 @@ class AGICameraPanel(QWidget):
 
         layout.addStretch()
 
-    # 注意：eventFilter 和 _handle_mouse_* 方法已移除
-    # 所有鼠标事件由 ClickableImageLabel 直接处理
+    def eventFilter(self, watched, event):
+        # Fit the selection controls in the visible part of the scroll area.
+        if event.type() == QEvent.Resize and watched is self.parentWidget():
+            height = max(170, min(350, event.size().height() - 195))
+            self.image_view.setMinimumHeight(height)
+            self.preview.setMinimumHeight(height)
+        return super().eventFilter(watched, event)
 
     def _connect_signals(self):
         """连接信号"""
@@ -728,10 +760,11 @@ class AGICameraPanel(QWidget):
     def _on_clear_selection(self):
         """清除选择"""
         self._has_selection = False
+        self.candidate_btn.hide()
         self.cutout_btn.setEnabled(False)
         self.local_grade_btn.setEnabled(False)
         self.generate_object_3d_btn.setEnabled(False)
-        self.selection_status.setText("点击、框选或沿主体边缘划线")
+        self.selection_status.setText("点选或划线，复杂主体建议框选")
         self.selection_status.setStyleSheet("color: #888;")
         self.selection_cleared.emit()
 
@@ -755,12 +788,16 @@ class AGICameraPanel(QWidget):
         """从选中物体生成3D"""
         self.generate_object_3d_requested.emit(self._get_params())
 
-    def set_selection_result(self, success: bool, message: str = ""):
+    def set_selection_result(self, success: bool, message: str = "", *, count=0, index=0):
         """设置选择结果"""
         self._has_selection = success
         self.generate_object_3d_btn.setEnabled(success)
         self.cutout_btn.setEnabled(success)
         self.local_grade_btn.setEnabled(success)
+        self.candidate_btn.setVisible(success and count > 1)
+        if success and count > 1:
+            self._next_candidate = (index + 1) % count
+            self.candidate_btn.setText(f"换轮廓 {index + 1}/{count}")
         if success:
             self.selection_status.setText("已选中主体")
             self.selection_status.setStyleSheet("color: #4CAF50;")

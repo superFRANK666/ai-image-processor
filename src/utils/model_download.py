@@ -1,4 +1,4 @@
-"""Resumable, digest-pinned downloads for the camera and retrieval encoders."""
+"""Resumable, digest-pinned downloads of local model files."""
 
 import errno
 import hashlib
@@ -18,6 +18,9 @@ logger = logging.getLogger(__name__)
 
 ENCODER_FILES = json.loads(
     Path(__file__).with_name("encoder_files.json").read_text(encoding="utf-8")
+)
+OPTIONAL_FILES = json.loads(
+    Path(__file__).with_name("optional_files.json").read_text(encoding="utf-8")
 )
 RANGE_SIZE = 32 * 1024 * 1024
 
@@ -210,15 +213,21 @@ def _resume(url, target, size, digest, attempts, timeout, delay, progress):
             time.sleep(min(delay * 2 ** (failures - 1), 10))
 
 
-def install_model(root, name, *, progress=None):
+def model_spec(root, name):
+    """Share one set of paths, revisions and hashes with offline diagnostics."""
     if name in FILES:
         base, files = FILES[name]
         destination = Path(root) / name
     else:
-        pin = ENCODER_FILES[name]
+        pin = ENCODER_FILES[name] if name in ENCODER_FILES else OPTIONAL_FILES[name]
         base = f"https://huggingface.co/{pin['repo']}/resolve/{pin['revision']}/"
         files = pin["files"]
         destination = Path(root) / pin["repo"].split("/")[-1]
+    return destination, base, files
+
+
+def install_model(root, name, *, progress=None):
+    destination, base, files = model_spec(root, name)
     for filename, (size, digest) in files.items():
         cache = destination / ".cache/huggingface/download" / Path(filename).parent
         download(
