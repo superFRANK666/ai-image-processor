@@ -490,6 +490,8 @@ def test_queued_export_waits_for_preview_and_ignores_old_settings(
 
 
 def test_multi_drop_and_shortcut_do_not_replace_dirty_edits(app, editor, monkeypatch):
+    from pathlib import Path
+
     from PySide6.QtCore import QUrl
 
     action = Mock()
@@ -501,7 +503,9 @@ def test_multi_drop_and_shortcut_do_not_replace_dirty_edits(app, editor, monkeyp
         QUrl.fromLocalFile(p) for p in paths
     ]
     editor.dropEvent(event)
-    action.assert_called_once_with(paths)
+    action.assert_called_once()
+    # QUrl uses '/' on Windows as well. Check path identity and order.
+    assert [Path(p) for p in action.call_args.args[0]] == [Path(p) for p in paths]
     action.reset_mock()
     editor.batch_action.trigger()
     action.assert_called_once_with()
