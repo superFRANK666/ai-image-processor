@@ -188,7 +188,7 @@ class ColorGradingPanel(QWidget):
         layout.addWidget(style_group)
 
         # 参数调整区域 (可滚动)
-        scroll_area = QScrollArea()
+        self.parameters = scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
         scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 

@@ -92,16 +92,37 @@ class Workspaces(QWidget):
         if self.tabs.currentIndex() != Workspace.LIBRARY and self.tabs.isVisible():
             self._panel_width = self.tabs.width()
 
+    def _minimum_panel_width(self):
+        # Native styles have different control minimums and scrollbar extents.
+        # Reserve space before showing a page so switching tools keeps the canvas stable.
+        minimum = 340
+        margins = self.color_panel.layout().contentsMargins()
+        for area in (self.color_panel.parameters, self.subject_scroll, self.agi_scroll):
+            area.ensurePolished()
+            content = area.widget()
+            width = max(content.minimumWidth(), content.minimumSizeHint().width())
+            width += 2 * area.frameWidth() + area.verticalScrollBar().sizeHint().width()
+            if area is self.color_panel.parameters:
+                width += margins.left() + margins.right()
+            minimum = max(minimum, width)
+        return min(minimum, 560)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._workspace(self.tabs.currentIndex())
+
     def _workspace(self, index):
         library = index == Workspace.LIBRARY
         camera = self.agi_panel
         self.nav.button(index).setChecked(True)
         self.tabs.show()
         self.tabs.setMaximumWidth(16777215 if library else 560)
-        self.tabs.setMinimumWidth(340)
+        self.tabs.setMinimumWidth(340 if library else self._minimum_panel_width())
         self.stage.setVisible(not library)
         if not library:
-            self.splitter.setSizes([1, self._panel_width])
+            self.splitter.setSizes(
+                [1, max(self.tabs.minimumWidth(), self._panel_width)]
+            )
         self.stage.setCurrentIndex(int(index == Workspace.STUDIO))
         camera.image_view.set_selecting(index == Workspace.SUBJECT)
         if index != Workspace.STUDIO and camera.preview.is_playing():

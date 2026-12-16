@@ -34,7 +34,13 @@ def test_shared_canvas_and_small_window(app, editor):
         assert not editor.compare_btn.isChecked()
         for area in editor.findChildren(QScrollArea):
             if area.isVisible():
-                assert area.horizontalScrollBar().maximum() == 0
+                assert area.horizontalScrollBar().maximum() == 0, (
+                    index,
+                    type(area.widget()).__name__,
+                    area.viewport().width(),
+                    area.widget().minimumSizeHint().width(),
+                    area.widget().width(),
+                )
     assert canvas._zoom == 8
     editor.panel_action.trigger()
     assert editor.tabs.isHidden()
@@ -164,3 +170,14 @@ def test_model_menu_routes_and_releases_cached_document(app, editor):
     camera.current_image = editor.current_image
     editor._opened(np.zeros_like(editor.current_image), "second.png")
     camera.release_image.assert_called_once()
+
+
+def test_sidebar_reserves_space_for_native_control_metrics(editor, app):
+    editor.resize(900, 600)
+    params = editor.color_panel.parameters
+    params.widget().setMinimumWidth(396)
+    for index in (1, 3, 0):
+        editor.workspaces.nav.button(index).click()
+        app.processEvents()
+    assert params.viewport().width() >= 396
+    assert params.horizontalScrollBar().maximum() == 0
