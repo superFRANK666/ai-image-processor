@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .thumbnails import load_thumbnail
 from .library_search import LibrarySearch
+from .library_filters import LibraryFilterButton
 from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QListWidget, QListWidgetItem, QLineEdit,
@@ -71,10 +72,12 @@ class LibraryManagerDialog(QDialog):
         toolbar.addStretch()
         
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("搜索图片 (标签/路径)...")
-        self.search_input.setFixedWidth(250)
+        self.search_input.setMinimumWidth(145)
+        self.search_input.setMaximumWidth(250)
         self.search_input.returnPressed.connect(self._on_search)
         toolbar.addWidget(self.search_input)
+        self.filter_btn = LibraryFilterButton(self.search_input, self._on_search)
+        toolbar.addWidget(self.filter_btn)
         
         self.btn_search = QPushButton("搜索")
         self.btn_search.clicked.connect(self._on_search)

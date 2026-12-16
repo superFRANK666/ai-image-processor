@@ -2,6 +2,7 @@
 
 from importlib.util import find_spec
 from pathlib import Path
+from time import perf_counter
 
 from ..utils.model_download import ENCODER_FILES, FILES, matches
 from .config import APP_HOME, IMAGE_INDEX_DIR, MODELS_DIR
@@ -14,7 +15,7 @@ MODELS = {
     "depth-anything-small": ("Depth Anything", "单图深度", ("torch", "transformers")),
     "clip": ("CLIP", "图像检索", ("sentence_transformers",)),
     "multilingual": ("多语言 CLIP", "中文搜图，需 CLIP", ("sentence_transformers",)),
-    "minilm": ("MiniLM", "文本编码", ("sentence_transformers",)),
+    "minilm": ("MiniLM", "语义调色", ("sentence_transformers",)),
     "qwen": ("Qwen 2.5", "可选，需启用配置", ("torch", "transformers")),
     "sam2": ("SAM 2", "仅供下载，未接入相机", ()),
 }
@@ -109,7 +110,32 @@ def inspect_model(root, key, *, cancelled=lambda: False):
     }
 
 
-def report(keys=None, *, probe_camera=False, cancelled=lambda: False, progress=None):
+def measured(expected, run):
+    start = perf_counter()
+    try:
+        actual, metrics = run()
+    except Exception as exc:  # noqa: BLE001 - report a broken optional backend separately
+        return {"state": "failed", "detail": str(exc) or type(exc).__name__}
+    duration = round((perf_counter() - start) * 1000)
+    ok = actual == expected
+    label = "通过" if ok else f"未使用首选设备 {expected.upper()}"
+    return {
+        "state": "passed" if ok else "fallback",
+        "device": actual,
+        "elapsed_ms": duration,
+        "detail": f"{label} · {actual.upper()} · {duration} ms",
+        **metrics,
+    }
+
+
+def report(
+    keys=None,
+    *,
+    probe_camera=False,
+    probe_encoders=False,
+    cancelled=lambda: False,
+    progress=None,
+):
     from .runtime import low_memory, torch_device
 
     rows = []
@@ -126,25 +152,32 @@ def report(keys=None, *, probe_camera=False, cancelled=lambda: False, progress=N
         version = str(torch.__version__)
     except (ImportError, OSError, RuntimeError, AttributeError):
         device, version = "cpu", None
-    if probe_camera:
-        from .camera_probe import probe
+    visuals = {}
+    completed = 0
+    for row in rows:
+        if cancelled():
+            raise InterruptedError()
+        key = row["key"]
+        if not (
+            (probe_camera and key in FILES) or (probe_encoders and key in ENCODERS)
+        ):
+            continue
+        if row["state"] != "verified":
+            row["probe"] = {
+                "state": "skipped",
+                "detail": "未通过标准文件校验，已跳过",
+            }
+        elif key in FILES:
+            from .camera_probe import probe
 
-        completed = 0
-        for row in rows:
-            if cancelled():
-                raise InterruptedError()
-            if row["key"] not in FILES:
-                continue
-            if row["state"] == "verified":
-                row["probe"] = probe(row["key"], device)
-            else:
-                row["probe"] = {
-                    "state": "skipped",
-                    "detail": "未通过标准文件校验，已跳过",
-                }
-            completed += 1
-            if progress:
-                progress(len(rows) + completed)
+            row["probe"] = probe(key, device)
+        else:
+            from .encoder_probe import probe_encoder
+
+            row["probe"] = probe_encoder(key, row["path"], device, visuals)
+        completed += 1
+        if progress:
+            progress(len(rows) + completed)
     return {
         "app_home": str(APP_HOME),
         "models_dir": str(MODELS_DIR),

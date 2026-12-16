@@ -12,7 +12,7 @@ AI Image Processor is a desktop application for local AI-powered image workflows
 
 The project is designed for local/offline usage after model download, with a PySide6 GUI and modular AI backends.
 
-[主体抠图、局部调色与换背景](docs/CUTOUT.md) · [曲线、配方库与批量导出](docs/BATCH_EXPORT.md) · [离线模型与设备自检](docs/MODELS.md) · [性能实测与设备选择](docs/PERFORMANCE.md) · [桌面编辑器审查](docs/EDITOR_REVIEW.md)
+[主体抠图、局部调色与换背景](docs/CUTOUT.md) · [曲线、配方库与批量导出](docs/BATCH_EXPORT.md) · [按色搜图与语义调色](docs/LIBRARY.md) · [离线模型与设备自检](docs/MODELS.md) · [性能实测与设备选择](docs/PERFORMANCE.md) · [桌面编辑器审查](docs/EDITOR_REVIEW.md)
 
 ## Key Features
 
@@ -25,6 +25,8 @@ The project is designed for local/offline usage after model download, with a PyS
 - Local grading recipes, JSON exchange, and non-overwriting JPEG / PNG / WebP export
 - Natural language color grading with rule-based parsing and optional local LLM analysis
 - Local image library management with semantic + visual feature search
+- Filter by palette, orientation, brightness or saturation in the library, picker and manager
+- Run separate synthetic camera and encoder checks with device and fallback reporting
 - 3D mesh and animation generation from images (depth + segmentation workflow)
 - Object selection with MobileSAM (point/box/path interactions)
 - Refine masks, export transparent PNGs, blur or replace the background, and reuse a corrected selection in 3D
@@ -93,13 +95,14 @@ Optional GPU ONNX runtime:
 
 ### 3. Check and install models
 
-Open **帮助 → 离线模型与设备** to check local files, copy an installation command, or run the camera models on a synthetic image. To do the same from a terminal, choose the commands you need. Back up custom weights before installing. A verified download replaces a mismatched file.
+Open **帮助 → 离线模型与设备** to check local files, copy an installation command, or run the camera and retrieval models on synthetic images and sample prompts. To do the same from a terminal, choose the commands you need. Back up custom weights before installing. A verified download replaces a mismatched file.
 
 ```bash
 python -m src.models --status
 python -m src.models --camera
 python -m src.models --probe-camera --json
 python -m src.models --only clip multilingual minilm
+python -m src.models --probe-encoders --json
 ```
 
 Use `python -m src.models --all` for the five standard models. The original checkout installer `python scripts/download_all_models.py` is also supported. Downloads resume from partial files. For Qwen, use `--only qwen` and enable the local configuration.

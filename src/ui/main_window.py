@@ -827,10 +827,16 @@ class MainWindow(QMainWindow):
         def process():
             from ..core.recipes import validate_params
 
-            params = validate_params(resolve().to_dict())
+            requested = resolve()
+            if requested is None:
+                return None
+            params = validate_params(requested.to_dict())
             return self._model("color_engine").apply_grading(original, params), params
 
         def done(result):
+            if result is None:
+                self.statusbar.showMessage("未识别到调色调整，保留当前效果", 4500)
+                return
             self._remember()
             self._display(*result)
             self.statusbar.showMessage("调色完成", 2000)
@@ -854,7 +860,10 @@ class MainWindow(QMainWindow):
                 if not results:
                     raise ValueError("图库中没有找到参考图片，请直接选择参考图")
                 return self._reference_params(results[0]["path"])
-            return parser.parse(text)
+            from ..ai import ColorGradingParams
+
+            params = parser.parse(text)
+            return None if params == ColorGradingParams() else params
 
         self._grade(parse, "分析调色指令")
 
@@ -926,8 +935,9 @@ class MainWindow(QMainWindow):
 
     def search_library(self, text):
         if self._library_ready():
+            group = self.library_panel.group_combo.currentText()
             self._start(
-                lambda: self.image_db.search_by_text(text, top_k=20),
+                lambda: self.image_db.search_by_text(text, top_k=20, group=group),
                 self.library_panel.show_search_results,
                 "搜索图库",
             )
@@ -1209,26 +1219,40 @@ class MainWindow(QMainWindow):
             "多视角重建",
         )
 
-    def check_models(self, *, probe=False):
-        from ..core.model_status import MODELS, report
+    def check_models(self, *, probe=False, encoders=False, previous=None):
+        from ..core.model_status import ENCODERS, MODELS, report
+        from ..utils.model_download import FILES
         from .model_status_dialog import ModelStatusDialog
 
         def inspect():
             worker = QThread.currentThread()
             return report(
                 probe_camera=probe,
+                probe_encoders=encoders,
                 cancelled=worker.isInterruptionRequested,
                 progress=worker.progress.emit,
             )
 
         def present(result):
-            if self._run_tool(ModelStatusDialog(result, self)):
-                self.check_models(probe=True)
+            # Keep both sets of results for this visit while the files still match.
+            for row in result["models"]:
+                if row["state"] == "verified" and row["key"] in (previous or {}):
+                    row.setdefault("probe", previous[row["key"]])
+            action = self._run_tool(ModelStatusDialog(result, self))
+            if action:
+                saved = {r["key"]: r["probe"] for r in result["models"] if "probe" in r}
+                self.check_models(
+                    probe=action == ModelStatusDialog.Accepted,
+                    encoders=action == ModelStatusDialog.PROBE_ENCODERS,
+                    previous=saved,
+                )
 
-        self._start(
-            inspect, present, "实测相机模型" if probe else "检查本地模型",
-            len(MODELS) + (2 if probe else 0),
-        )
+        label, steps = "检查本地模型", 0
+        if probe:
+            label, steps = "实测相机模型", len(FILES)
+        elif encoders:
+            label, steps = "实测搜图与调色", len(ENCODERS)
+        self._start(inspect, present, label, len(MODELS) + steps)
 
     def show_about(self):
         """显示关于对话框"""

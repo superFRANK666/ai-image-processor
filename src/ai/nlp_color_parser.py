@@ -2,10 +2,15 @@
 自然语言调色参数解析器
 将用户的自然语言描述转换为具体的调色参数
 """
+import logging
 import re
-from typing import Dict, Any, Optional, Tuple, List, Callable
 from dataclasses import dataclass, field
+from threading import RLock
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
 import numpy as np
+
+from .encoders import load_encoder, unit_vectors
 
 
 @dataclass
@@ -80,6 +85,7 @@ class NLPColorParser:
     将用户的文字描述转换为调色参数
     """
 
+    MIN_STYLE_COSINE = 0.55
     # 颜色关键词映射
     COLOR_KEYWORDS = {
         # 色调关键词
@@ -95,6 +101,7 @@ class NLPColorParser:
         '紫调': {'hue_shift': -30, 'tint': 15},
 
         # 风格关键词
+        '黑白': {'saturation': 0.0},
         '复古': {'saturation': 0.85, 'contrast': 1.1, 'fade': 0.12, 'grain': 15},
         '怀旧': {'saturation': 0.8, 'temperature': 10, 'fade': 0.15, 'contrast': 0.95},
         '胶片': {'contrast': 1.15, 'saturation': 0.9, 'grain': 20, 'fade': 0.1},
@@ -152,10 +159,13 @@ class NLPColorParser:
     ACTION_KEYWORDS = {
         '增加': 1.0,
         '提高': 1.0,
+        '提升': 1.0,
+        '调高': 1.0,
         '加强': 1.2,
         '增强': 1.2,
         '减少': -1.0,
         '降低': -1.0,
+        '调低': -1.0,
         '减弱': -0.8,
         '去除': -1.5,
     }
@@ -194,14 +204,31 @@ class NLPColorParser:
                 {"provider": "openai", "api_key": "sk-xxx", "model": "gpt-3.5-turbo"}
                 或 {"provider": "ollama", "model": "qwen2.5:7b"}
         """
-        self.text_encoder = None
+        self._encoder_lock = RLock()
+        self._text_encoder = None
+        self._encoder_ready = False
+        self._style_cache = None
         self.use_llm = use_llm
         self.llm_analyzer = None
 
-        self._init_text_encoder()
-
         if use_llm:
             self._init_llm_analyzer(llm_config or {})
+
+    @property
+    def text_encoder(self):
+        # Rule-based commands should never need a 470 MB model.
+        with self._encoder_lock:
+            if not self._encoder_ready:
+                self._init_text_encoder()
+                self._encoder_ready = True
+            return self._text_encoder
+
+    @text_encoder.setter
+    def text_encoder(self, value):
+        with self._encoder_lock:
+            self._text_encoder = value
+            self._encoder_ready = True
+            self._style_cache = None
 
     def _init_text_encoder(self):
         """初始化文本编码器用于语义理解"""
@@ -212,7 +239,6 @@ class NLPColorParser:
             local_model_path = MODELS_DIR / "paraphrase-multilingual-MiniLM-L12-v2"
             if local_model_path.exists() and (local_model_path / "model.safetensors").exists():
                 print(f"加载本地模型: {local_model_path}")
-                from .image_retrieval import load_encoder
                 self.text_encoder = load_encoder(str(local_model_path), local_files_only=True)
             else:
                 self.text_encoder = None
@@ -223,8 +249,8 @@ class NLPColorParser:
     def _init_llm_analyzer(self, llm_config: Dict[str, Any]):
         """初始化本地大模型分析器"""
         try:
-            from .local_llm_analyzer import LocalLLMColorAnalyzer
             from .async_llm_analyzer import AsyncLLMColorAnalyzer
+            from .local_llm_analyzer import LocalLLMColorAnalyzer
 
             model_name = llm_config.get('model_name', 'Qwen/Qwen2.5-1.5B-Instruct')
             device = llm_config.get('device', 'auto')
@@ -297,29 +323,7 @@ class NLPColorParser:
             except Exception as e:
                 print(f"[LLM分析] 失败: {e}，回退到传统匹配")
 
-        # 回退到传统的关键词和语义匹配
-        # 解析风格关键词
-        style_params = self._parse_style_keywords(text_lower)
-
-        # 如果关键词匹配没有结果，尝试使用语义匹配
-        if not style_params and self.text_encoder is not None:
-            style_params = self._semantic_style_match(text_lower)
-
-        params = self._merge_params(params, style_params)
-
-        # 解析具体参数调整
-        adjustment_params = self._parse_adjustments(text_lower)
-        params = self._merge_params(params, adjustment_params)
-
-        # 应用程度修饰
-        params = self._apply_intensity_modifiers(text_lower, params)
-
-        # 始终尝试智能推断，以处理否定词和特定语境（覆盖之前的模糊匹配）
-        params = self._intelligent_inference(original_text, params)
-
-        print(f"[传统匹配] 参数: {self._format_params(params)}")
-
-        return params
+        return self._traditional_parse(text_lower, original_text)
 
     def parse_async(
         self,
@@ -403,24 +407,15 @@ class NLPColorParser:
         """传统的关键词和语义匹配解析"""
         params = ColorGradingParams()
 
-        # 解析风格关键词
-        style_params = self._parse_style_keywords(text_lower)
-
-        # 如果关键词匹配没有结果，尝试使用语义匹配
-        if not style_params and self.text_encoder is not None:
-            style_params = self._semantic_style_match(text_lower)
-
-        params = self._merge_params(params, style_params)
-
-        # 解析具体参数调整
-        adjustment_params = self._parse_adjustments(text_lower)
-        params = self._merge_params(params, adjustment_params)
-
-        # 应用程度修饰
-        params = self._apply_intensity_modifiers(text_lower, params)
-
-        # 始终尝试智能推断
+        style = self._parse_style_keywords(text_lower)
+        adjustments = self._parse_adjustments(text_lower)
+        if not style and not adjustments:
+            style = self._semantic_style_match(text_lower)
+        params = self._merge_params(params, style)
         params = self._intelligent_inference(original_text, params)
+        params = self._apply_intensity_modifiers(text_lower, params)
+        # An explicit direction takes precedence over an inferred style.
+        params = self._merge_params(params, adjustments)
 
         print(f"[传统匹配] 参数: {self._format_params(params)}")
 
@@ -442,37 +437,33 @@ class NLPColorParser:
             params.vibrance == default.vibrance
         )
     
-    def _semantic_style_match(self, text: str) -> Dict[str, Any]:
-        """使用语义相似度匹配风格"""
-        if self.text_encoder is None:
-            return {}
-        
+    def _style_scores(self, text: str) -> List[Tuple[str, float]]:
+        """Return cosine scores and cache only the fixed style vocabulary."""
+        if not text.strip() or not self.COLOR_KEYWORDS:
+            return []
         try:
-            # 编码输入文本
-            text_embedding = self.text_encoder.encode([text])
-            
-            # 编码所有风格关键词
-            style_names = list(self.COLOR_KEYWORDS.keys())
-            style_embeddings = self.text_encoder.encode(style_names)
-            
-            # 计算相似度
-            similarities = np.dot(text_embedding, style_embeddings.T)[0]
-            
-            # 找到最相似的风格
-            best_idx = np.argmax(similarities)
-            best_similarity = similarities[best_idx]
-            
-            # 相似度阈值（至少0.3才算匹配）
-            if best_similarity > 0.3:
-                best_style = style_names[best_idx]
-                print(f"语义匹配: '{text}' -> '{best_style}' (相似度: {best_similarity:.2f})")
-                return self.COLOR_KEYWORDS[best_style].copy()
-            
-        except Exception as e:
-            print(f"语义匹配失败: {e}")
-        
+            with self._encoder_lock:
+                encoder = self.text_encoder
+                if encoder is None:
+                    return []
+                names = tuple(self.COLOR_KEYWORDS)
+                if self._style_cache is None or self._style_cache[0] != names:
+                    vectors = unit_vectors(encoder, list(names), (len(names), None))
+                    self._style_cache = (names, vectors)
+                vectors = self._style_cache[1]
+                query = unit_vectors(encoder, [text], (1, vectors.shape[1]))[0]
+                scores = np.clip(np.einsum("ij,j->i", vectors, query), -1.0, 1.0)
+            return [(names[i], float(scores[i])) for i in np.argsort(-scores, kind="stable")]
+        except Exception as exc:
+            logging.getLogger(__name__).warning("语义匹配失败，保留关键词结果 %s", exc)
+            return []
+
+    def _semantic_style_match(self, text: str) -> Dict[str, Any]:
+        scores = self._style_scores(text)
+        if scores and scores[0][1] >= self.MIN_STYLE_COSINE:
+            return self.COLOR_KEYWORDS[scores[0][0]].copy()
         return {}
-    
+
     def _intelligent_inference(self, text: str, params: ColorGradingParams) -> ColorGradingParams:
         """
         智能推断调色参数
@@ -497,6 +488,8 @@ class NLPColorParser:
         # 亮度相关词汇
         brightness_pos = ['亮', '明亮', '提亮', '光亮']
         brightness_neg = ['暗', '阴暗', '压暗', '昏暗']
+        # Vignetting affects the corners only.
+        text_lower = text_lower.replace("暗角", "")
         
         if any(w in text_lower for w in brightness_pos):
             # 检查是否有否定
@@ -592,43 +585,51 @@ class NLPColorParser:
         return params
 
     def _parse_adjustments(self, text: str) -> Dict[str, Any]:
-        """解析具体参数调整指令"""
+        """Keep each action local to its parameters. Prefer longer names."""
         params = {}
-
-        # 检测动作+参数的组合
-        for action, multiplier in self.ACTION_KEYWORDS.items():
-            if action in text:
-                for param_keyword, param_name in self.PARAM_KEYWORDS.items():
-                    if param_keyword in text:
-                        # 根据参数类型设置调整值
-                        if param_name == 'exposure':
-                            params[param_name] = 0.3 * multiplier
-                        elif param_name == 'contrast':
-                            params[param_name] = 1.0 + 0.2 * multiplier
-                        elif param_name == 'saturation':
-                            params[param_name] = 1.0 + 0.2 * multiplier
-                        elif param_name in ['temperature', 'tint', 'clarity', 'dehaze',
-                                           'highlights', 'shadows', 'whites', 'blacks', 'vibrance']:
-                            params[param_name] = 25 * multiplier
-                        elif param_name in ['vignette', 'grain']:
-                            params[param_name] = 20 * abs(multiplier)
-
+        actions = "|".join(map(re.escape, self.ACTION_KEYWORDS))
+        names = "|".join(map(re.escape, sorted(self.PARAM_KEYWORDS, key=len, reverse=True)))
+        tokens = re.compile(f"({actions})|({names})")
+        for clause in re.split(r"[，,。；;！!\n]", text):
+            pieces = list(tokens.finditer(clause))
+            direction = None
+            for index, token in enumerate(pieces):
+                if token[1]:
+                    direction = token
+                    continue
+                action = direction
+                if action is None and index + 1 < len(pieces) and pieces[index + 1][1]:
+                    action = pieces[index + 1]
+                if action is None:
+                    continue
+                field = self.PARAM_KEYWORDS[token[2]]
+                factor = self.ACTION_KEYWORDS[action[1]] * self._intensity(clause)
+                if re.search(r"(?:不|不要|别|勿|无需|避免)\s*$", clause[:action.start()]):
+                    factor = 0.0
+                if field == "exposure":
+                    params[field] = 0.3 * factor
+                elif field in ("contrast", "saturation"):
+                    params[field] = 1.0 + 0.2 * factor
+                elif field in ("vignette", "grain"):
+                    params[field] = max(0, 20 * factor)
+                else:
+                    params[field] = 25 * factor
         return params
+
+    def _intensity(self, text):
+        for modifier, value in self.INTENSITY_MODIFIERS.items():
+            if modifier in text:
+                return value
+        return 1.0
 
     def _apply_intensity_modifiers(self, text: str, params: ColorGradingParams) -> ColorGradingParams:
         """应用程度修饰词"""
-        intensity = 1.0
-
-        for modifier, value in self.INTENSITY_MODIFIERS.items():
-            if modifier in text:
-                intensity = value
-                break
-
+        intensity = self._intensity(text)
         if intensity != 1.0:
             # 对数值类参数应用强度调整
             params.exposure *= intensity
             params.contrast = 1.0 + (params.contrast - 1.0) * intensity
-            params.saturation = 1.0 + (params.saturation - 1.0) * intensity
+            params.saturation = max(0.0, 1.0 + (params.saturation - 1.0) * intensity)
             params.temperature *= intensity
             params.tint *= intensity
             params.vibrance *= intensity
@@ -661,20 +662,11 @@ class NLPColorParser:
             if any(char in text for char in keyword):
                 suggestions.append(keyword)
 
-        # 如果有文本编码器,使用语义相似度
-        if self.text_encoder and len(suggestions) < 5:
-            try:
-                text_embedding = self.text_encoder.encode([text])
-                style_embeddings = self.text_encoder.encode(list(self.COLOR_KEYWORDS.keys()))
-
-                similarities = np.dot(text_embedding, style_embeddings.T)[0]
-                top_indices = np.argsort(similarities)[-5:][::-1]
-
-                style_names = list(self.COLOR_KEYWORDS.keys())
-                for idx in top_indices:
-                    if style_names[idx] not in suggestions:
-                        suggestions.append(style_names[idx])
-            except Exception:
-                pass
+        if len(suggestions) < 5:
+            for name, score in self._style_scores(text):
+                if score >= self.MIN_STYLE_COSINE and name not in suggestions:
+                    suggestions.append(name)
+                if len(suggestions) == 5:
+                    break
 
         return suggestions[:5]

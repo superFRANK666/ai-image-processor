@@ -2,13 +2,16 @@
 图像风格分析器
 用于分析图像的风格、结构、色彩和内容
 """
-import numpy as np
-import cv2
-from typing import Dict, List, Any, Optional
 from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+import cv2
+import numpy as np
 
 from ..core.runtime import limited_image, low_memory
+from .encoders import unit_vectors
 from .image_retrieval import ImageFeatureExtractor
+
 
 @dataclass
 class StyleSummary:
@@ -22,7 +25,7 @@ class StyleSummary:
     def to_string(self) -> str:
         """转换为文本描述"""
         tags = ", ".join(self.style_tags[:3])
-        colors = ", ".join([f"RGB{c}" for c in self.color['dominant_colors'][:3]])
+        colors = ", ".join(f"RGB{tuple(c[::-1])}" for c in self.color['dominant_colors'][:3])
         return f"风格: {tags}\n色彩: {colors}\n结构: {self.structure['orientation']}"
 
 class StyleAnalyzer:
@@ -63,8 +66,12 @@ class StyleAnalyzer:
             return
             
         try:
-            self.style_embeddings = self.extractor.model.encode(self.STYLE_PROMPTS, normalize_embeddings=True)
-            self.content_embeddings = self.extractor.model.encode(self.CONTENT_PROMPTS, normalize_embeddings=True)
+            prompts = self.STYLE_PROMPTS + self.CONTENT_PROMPTS
+            embeddings = unit_vectors(
+                self.extractor.model, prompts, (len(prompts), self.extractor.embedding_dim)
+            )
+            self.style_embeddings = embeddings[:len(self.STYLE_PROMPTS)]
+            self.content_embeddings = embeddings[len(self.STYLE_PROMPTS):]
         except Exception as e:
             print(f"预计算Embedding失败: {e}")
 
@@ -175,15 +182,11 @@ class StyleAnalyzer:
             return [], []
             
         try:
-            # 编码图像
-            img_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-            from PIL import Image
-            pil_img = Image.fromarray(img_rgb)
-            img_emb = self.extractor.image_model.encode(pil_img, normalize_embeddings=True)
-            
-            # 计算相似度
-            style_sim = np.dot(self.style_embeddings, img_emb)
-            content_sim = np.dot(self.content_embeddings, img_emb)
+            img_emb = self.extractor._extract_semantic_embedding(image)
+            if img_emb is None:
+                return [], []
+            style_sim = np.einsum("ij,j->i", self.style_embeddings, img_emb)
+            content_sim = np.einsum("ij,j->i", self.content_embeddings, img_emb)
             
             # 获取Top-K
             top_style_idx = np.argsort(-style_sim)[:3]
@@ -201,7 +204,7 @@ class StyleAnalyzer:
     def _fallback_style_analysis(self, image: np.ndarray, color_info: Dict) -> List[str]:
         """基于传统CV特征的简单风格猜测"""
         styles = []
-        if color_info["saturation_level"] == "Low" and color_info["brightness_level"] == "High":
+        if color_info["saturation_level"] == "Low" and color_info["brightness_level"] == "Bright":
             styles.append("minimalist")
         if color_info["temperature"] == "Warm" and color_info["saturation_level"] == "Low":
             styles.append("vintage")

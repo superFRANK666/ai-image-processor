@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Filter the library by dominant colour, orientation and tone, optionally combined with names or text prompts.
+- Keep traditional and semantic vectors separate, use the same ranking in memory and on disk and avoid overwriting failed rebuilds.
+- Fix inaccurate unpadded multilingual queries on Apple MPS and verify retrieval with real CPU and GPU checks.
+- Load MiniLM on demand, cache normalized style vectors and respect multiple adjustment directions in a single command.
+- Vectorize texture extraction and seed palette clustering deterministically.
 - Inspect local model files and run camera inference on a synthetic scene from the desktop or `ai-image-models`.
 - Pin the three retrieval and text encoders, resume interrupted transfers and serialize concurrent installers.
 - Support read-only package installations, per-user library storage and custom model directories.

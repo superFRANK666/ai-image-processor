@@ -38,16 +38,20 @@ def snapshot(repo):
         raise ValueError("未找到 safetensors 权重，请检查模型仓库和版本")
 
 
-def show_status(names, as_json, probe_camera=False):
+def show_status(names, as_json, probe_camera=False, probe_encoders=False):
     # Model loaders can print progress messages. Keep stdout valid JSON.
     with redirect_stdout(sys.stderr):
-        result = report(names, probe_camera=probe_camera)
+        result = report(names, probe_camera=probe_camera, probe_encoders=probe_encoders)
     if as_json:
         print(json.dumps(result, ensure_ascii=False))
     else:
         print("模型目录", result["models_dir"])
         print("图库目录", result["index_dir"])
-        activity = "合成图推理检查" if probe_camera else "仅检测环境，未执行推理"
+        activity = (
+            "离线推理检查"
+            if probe_camera or probe_encoders
+            else "仅检测环境，未执行推理"
+        )
         print("首选设备", result["preferred_device"].upper(), "·", activity)
         for row in result["models"]:
             print(row["name"], "·", LABELS[row["state"]], "·", row["detail"])
@@ -55,7 +59,7 @@ def show_status(names, as_json, probe_camera=False):
                 print("  缺少依赖", ", ".join(row["missing_packages"]))
             if "probe" in row:
                 print("  实测", row["probe"]["detail"])
-    if probe_camera:
+    if probe_camera or probe_encoders:
         return int(any(item["probe"]["state"] != "passed" for item in result["models"]))
     # An explicit subset can serve as a file check for deployment scripts.
     return int(
@@ -82,6 +86,9 @@ def main(argv=None, *, install_default=False):
     group.add_argument(
         "--probe-camera", action="store_true", help="检查文件并用合成图离线实测相机模型"
     )
+    group.add_argument(
+        "--probe-encoders", action="store_true", help="离线实测中英文搜图与调色编码器"
+    )
     group.add_argument("--all", action="store_true", help="下载相机和检索模型")
     group.add_argument(
         "--camera", action="store_true", help="仅选择 Depth Anything 和 MobileSAM"
@@ -90,6 +97,8 @@ def main(argv=None, *, install_default=False):
     args = parser.parse_args(argv)
     if args.probe_camera:
         return show_status(list(FILES), args.json, probe_camera=True)
+    if args.probe_encoders:
+        return show_status(list(ENCODERS), args.json, probe_encoders=True)
     if args.only:
         names = list(dict.fromkeys(args.only))
     elif args.all:

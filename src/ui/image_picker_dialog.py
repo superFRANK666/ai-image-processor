@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .thumbnails import load_thumbnail
 from .library_search import LibrarySearch
+from .library_filters import LibraryFilterButton
 from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QTabWidget, QGridLayout, QScrollArea, QLineEdit,
@@ -155,16 +156,17 @@ class ImagePickerDialog(QDialog):
         # 搜索栏
         search_layout = QHBoxLayout()
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("搜索图片...")
         self.search_input.returnPressed.connect(self._on_search)
         search_layout.addWidget(self.search_input)
+        self.filter_btn = LibraryFilterButton(self.search_input, self._on_search)
+        search_layout.addWidget(self.filter_btn)
 
         self.search_btn = QPushButton("搜索")
         self.search_btn.clicked.connect(self._on_search)
         search_layout.addWidget(self.search_btn)
 
         self.refresh_btn = QPushButton("刷新")
-        self.refresh_btn.clicked.connect(self._refresh_library)
+        self.refresh_btn.clicked.connect(self._on_search)
         search_layout.addWidget(self.refresh_btn)
 
         lib_layout.addLayout(search_layout)

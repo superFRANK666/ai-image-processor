@@ -18,13 +18,15 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..core.model_status import LABELS
+from ..core.model_status import ENCODERS, LABELS
 from ..utils.model_download import FILES
 
 PROBE_LABELS = {"failed": "失败", "skipped": "已跳过", "fallback": "已回退"}
 
 
 class ModelStatusDialog(QDialog):
+    PROBE_ENCODERS = 2
+
     def __init__(self, result, parent=None):
         super().__init__(parent)
         self.setWindowTitle("离线模型与设备")
@@ -78,7 +80,7 @@ class ModelStatusDialog(QDialog):
         header.setSectionResizeMode(1, QHeaderView.Stretch)
         for index, row in enumerate(self.rows):
             trial = row.get("probe")
-            state = "未实测" if row["key"] in FILES else "—"
+            state = "未实测" if row["key"] in FILES or row["key"] in ENCODERS else "—"
             if trial:
                 state = PROBE_LABELS.get(trial["state"], trial["detail"])
             values = [row["name"], row["purpose"], LABELS[row["state"]], state]
@@ -98,6 +100,18 @@ class ModelStatusDialog(QDialog):
         self.copy_btn.clicked.connect(self._copy)
         actions.addWidget(self.copy_btn)
         actions.addStretch()
+        self.encoder_btn = QPushButton("实测搜图与调色")
+        self.encoder_btn.setToolTip(
+            "用红蓝两幅合成图与固定短语验证中英文检索和调色语义"
+        )
+        self.encoder_btn.setEnabled(
+            any(
+                row["key"] in ("clip", "minilm") and row["state"] == "verified"
+                for row in self.rows
+            )
+        )
+        self.encoder_btn.clicked.connect(lambda: self.done(self.PROBE_ENCODERS))
+        actions.addWidget(self.encoder_btn)
         self.test_btn = QPushButton("实测相机模型")
         self.test_btn.setToolTip("只实测校验通过的相机权重，使用内置合成图，全程离线")
         self.test_btn.setEnabled(
@@ -121,7 +135,12 @@ class ModelStatusDialog(QDialog):
         if row["missing_packages"]:
             detail += "。缺少依赖 " + ", ".join(row["missing_packages"])
         if "probe" in row:
-            detail += "\n实测  " + row["probe"]["detail"]
+            trial = row["probe"]
+            detail += "\n实测  " + trial["detail"]
+            if "dimensions" in trial:
+                detail += f" · {trial['dimensions']} 维 · 样本匹配 {trial['correct']}/2"
+            if "circle_iou" in trial:
+                detail += f" · 交并比 {trial['circle_iou']:.4f}"
         self.details.setText(detail)
         self.copy_btn.setText("复制所选模型的安装命令")
         keys = "clip multilingual" if row["key"] == "multilingual" else row["key"]

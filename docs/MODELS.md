@@ -4,6 +4,8 @@
 
 **实测相机模型** 会重新检查权重，再各自加载 MobileSAM 和 Depth Anything，对内置的 640 × 480 合成图推理。计时包括导入和加载。测试不读取当前照片，不改动编辑历史、选区或正在使用的相机缓存。可以取消检查，已开始的单次推理会先运行完。
 
+**实测搜图与调色** 会比较红球、蓝球与对应英文及中文描述的相似度，再用两对短语验证 MiniLM。检查包括向量维度、数值、实际设备和匹配排序。中文测试复用 CLIP 产生的两条图像向量。两个实测按钮可以依次使用，结果会在本次查看期间保留。实拍样本测试见[图库验证](LIBRARY.md)。
+
 ## 从命令行使用
 
 在运行编辑器的 Python 环境中执行。安装软件包后可用 `ai-image-models` 替代 `python -m src.models`。
@@ -14,13 +16,14 @@
 | 检查相机文件，输出 JSON | `python -m src.models --status --camera --json` |
 | 核对中文搜图文件 | `python -m src.models --status --only clip multilingual` |
 | 实测相机，报告设备、耗时、选区交并比和深度范围 | `python -m src.models --probe-camera --json` |
+| 实测三个编码器，报告向量维度、匹配数量和最小分差 | `python -m src.models --probe-encoders --json` |
 | 安装或续传相机权重 | `python -m src.models --camera` |
 | 安装或续传搜图和调色编码器 | `python -m src.models --only clip multilingual minilm` |
 | 安装以上五个标准模型 | `python -m src.models --all` |
 
 `--status` 或 `--json` 会禁止下载。默认状态报告只提供清单，缺少可选模型也返回 0。指定 `--only`、`--camera` 或 `--all` 检查时，文件不完整或与标准版不符会返回 1。文件检查会列出未找到的 Python 包，实际加载仍可能受驱动或依赖版本影响。JSON 包含本机路径，分享前可先移除路径信息。
 
-实测只运行通过校验的标准相机模型。两项都在首选设备推理成功才返回 0。跳过、失败或换用 CPU 会返回 1，并在报告中给出原因。设备按 CUDA、Apple MPS、CPU 的顺序选择。若需 CPU 基准，可在启动进程前设置 `AIP_DEVICE=cpu`，另设 `AIP_LOW_MEMORY=1` 可测试低内存模式。单张合成图只用于检查调用链。
+实测只运行通过校验的标准模型。所选组内每项都在首选设备推理成功才返回 0。跳过、失败或换用 CPU 会返回 1，并在报告中给出原因。设备按 CUDA、Apple MPS、CPU 的顺序选择。若需 CPU 基准，可在启动进程前设置 `AIP_DEVICE=cpu`，另设 `AIP_LOW_MEMORY=1` 可测试低内存模式。合成图和固定短语只用于检查调用链。
 
 ## 选择与恢复
 

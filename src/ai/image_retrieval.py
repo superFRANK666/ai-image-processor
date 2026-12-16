@@ -5,22 +5,28 @@
 改进版本:
 - 支持多语言CLIP模型 (中文、英文等)
 - 图像预处理增强 (对比度、清晰度、主体检测)
-- 多特征综合搜索 (语义特征 + 颜色特征 + 纹理特征)
+- 离线画面筛选及结合颜色和明暗描述的语义检索
 """
-import numpy as np
-from typing import List, Dict, Any, Optional, Tuple
-from pathlib import Path
-from ..core.config import MODELS_DIR
-import json
 import hashlib
-from dataclasses import dataclass, field
-import cv2
+import heapq
+import json
 import logging
 import threading
-from ..core.runtime import limited_image, low_memory, torch_device
+from dataclasses import dataclass, field
+from itertools import islice
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+from ..core.config import MODELS_DIR
+from ..core.runtime import limited_image, low_memory
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 from ..utils.image_io import imread as imread_safe
+from .encoders import load_encoder, unit_vectors
+from .library_filters import LibraryQuery, matches_criteria
 
 # 配置日志
 logger = logging.getLogger(__name__)
@@ -30,13 +36,6 @@ try:
     import chromadb
 except ImportError:
     chromadb = None
-
-def load_encoder(path, use_gpu=True, **kwargs):
-    # Keep the heavy Torch import out of the initial database load.
-    from sentence_transformers import SentenceTransformer as encoder
-    import torch
-    return encoder(path, device=torch_device(torch, use_gpu), **kwargs)
-
 
 # 多语言CLIP模型配置
 MULTILINGUAL_CLIP_MODELS = {
@@ -82,10 +81,8 @@ class ImagePreprocessor:
         if image is None or image.size == 0:
             return image
 
-        enhanced = image.copy()
-
         # 1. 自动对比度增强 (CLAHE) - 这是一个相对快速且有效的操作
-        enhanced = ImagePreprocessor._apply_clahe(enhanced)
+        enhanced = ImagePreprocessor._apply_clahe(image)
 
         # 2. 去噪处理 (可选，因为比较慢)
         # enhanced = ImagePreprocessor._denoise(enhanced)
@@ -246,7 +243,7 @@ class ImageFeatureExtractor:
             multilingual_path = MODELS_DIR / "clip-ViT-B-32-multilingual-v1"
             english_path = MODELS_DIR / "clip-ViT-B-32"
 
-            if multilingual_path.exists():
+            if self.model_name == "multilingual" and (multilingual_path / "model.safetensors").is_file():
                 self.local_model_path = str(multilingual_path)
                 self._is_multilingual = True
             elif english_path.exists() and (english_path / "0_CLIPModel" / "model.safetensors").exists():
@@ -276,7 +273,7 @@ class ImageFeatureExtractor:
             def load(path):
                 return load_encoder(str(path), local_files_only=True, use_gpu=self.use_gpu)
 
-            multilingual = "multilingual" in str(text).lower()
+            multilingual = "multilingual" in Path(str(text)).name.lower()
             if multilingual:
                 image_model = load(visual if visual.exists() else MULTILINGUAL_CLIP_MODELS["english"])
                 try:
@@ -318,6 +315,10 @@ class ImageFeatureExtractor:
 
         # 提取语义特征 (CLIP embedding)
         embedding = self._extract_semantic_embedding(enhanced_image)
+        space = "clip"
+        if embedding is None:
+            space = "traditional"
+            embedding = self._extract_traditional_features(enhanced_image)
 
         # 提取颜色直方图
         color_histogram = self._extract_color_histogram(image)
@@ -327,7 +328,7 @@ class ImageFeatureExtractor:
 
         # 提取元数据
         metadata = self._extract_metadata(image)
-        metadata.update(width=w, height=h, aspect_ratio=w / h)
+        metadata.update(width=w, height=h, aspect_ratio=w / h, feature_space=space)
 
         # 提取纹理特征 (新增)
         texture_features = self._extract_texture_features(image)
@@ -345,7 +346,7 @@ class ImageFeatureExtractor:
             edge_features=edge_features
         )
 
-    def _extract_semantic_embedding(self, image: np.ndarray) -> np.ndarray:
+    def _extract_semantic_embedding(self, image: np.ndarray) -> Optional[np.ndarray]:
         """提取语义embedding (支持增强图像)"""
         # 确保模型已初始化
         if not self._model_init_attempted:
@@ -358,15 +359,10 @@ class ImageFeatureExtractor:
                 from PIL import Image
                 pil_image = Image.fromarray(image_rgb)
 
-                # 使用CLIP编码图像
-                embedding = self.image_model.encode(pil_image, normalize_embeddings=True)
-                return embedding
-            except Exception as e:
-                logger.error(f"语义特征提取失败: {e}")
-                print(f"语义特征提取失败: {e}")
-
-        # 回退到传统特征
-        return self._extract_traditional_features(image)
+                return unit_vectors(self.image_model, pil_image, (self.embedding_dim,))
+            except Exception as exc:
+                logger.warning("CLIP 图像编码失败，使用传统特征 %s", exc)
+        return None
 
     def _extract_texture_features(self, image: np.ndarray) -> np.ndarray:
         """
@@ -468,22 +464,17 @@ class ImageFeatureExtractor:
 
     def _compute_lbp_histogram(self, gray: np.ndarray, num_bins: int = 256) -> np.ndarray:
         """计算LBP直方图"""
-        h, w = gray.shape
-        lbp = np.zeros((h - 2, w - 2), dtype=np.uint8)
-
-        for i in range(1, h - 1):
-            for j in range(1, w - 1):
-                center = gray[i, j]
-                code = 0
-                code |= (gray[i - 1, j - 1] >= center) << 7
-                code |= (gray[i - 1, j] >= center) << 6
-                code |= (gray[i - 1, j + 1] >= center) << 5
-                code |= (gray[i, j + 1] >= center) << 4
-                code |= (gray[i + 1, j + 1] >= center) << 3
-                code |= (gray[i + 1, j] >= center) << 2
-                code |= (gray[i + 1, j - 1] >= center) << 1
-                code |= (gray[i, j - 1] >= center) << 0
-                lbp[i - 1, j - 1] = code
+        # Clockwise, top-left as the high bit. Slices share the source, so
+        # this preserves every bit of the historical index without a Python
+        # loop per pixel or an H x W x 8 intermediate.
+        center = gray[1:-1, 1:-1]
+        lbp = np.zeros(center.shape, dtype=np.uint8)
+        for neighbor in (
+            gray[:-2, :-2], gray[:-2, 1:-1], gray[:-2, 2:], gray[1:-1, 2:],
+            gray[2:, 2:], gray[2:, 1:-1], gray[2:, :-2], gray[1:-1, :-2],
+        ):
+            lbp <<= 1
+            lbp |= neighbor >= center
 
         hist, _ = np.histogram(lbp.ravel(), bins=num_bins, range=(0, 256))
         hist = hist.astype(np.float32) / (hist.sum() + 1e-6)
@@ -511,20 +502,33 @@ class ImageFeatureExtractor:
         small = cv2.resize(image, (100, 100))
         pixels = small.reshape(-1, 3).astype(np.float32)
 
-        # 使用K-means聚类
-        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 100, 0.2)
-        _, labels, centers = cv2.kmeans(pixels, k, None, criteria, 10, cv2.KMEANS_RANDOM_CENTERS)
-
-        # 按出现频率排序
-        counts = np.bincount(labels.flatten())
-        sorted_indices = np.argsort(-counts)
-
-        dominant_colors = []
-        for idx in sorted_indices:
-            color = centers[idx].astype(int)
-            dominant_colors.append(tuple(color.tolist()))
-
-        return dominant_colors
+        # Split the group with the most within-group error at the mean of
+        # its most variable channel. One deterministic refinement then replaces
+        # ten random restarts without over-representing isolated bright pixels.
+        if k < 1:
+            raise ValueError("主色数量必须大于零")
+        groups = [np.arange(len(pixels))]
+        while len(groups) < k:
+            errors = np.array([pixels[ids].var(axis=0) * len(ids) for ids in groups])
+            index = int(np.argmax(errors.sum(axis=1)))
+            ids = groups[index]
+            channel = pixels[ids, int(np.argmax(errors[index]))]
+            left = channel <= channel.mean()
+            if left.all():
+                break
+            groups[index] = ids[left]
+            groups.append(ids[~left])
+        k = len(groups)
+        labels = np.empty(len(pixels), dtype=np.int32)
+        for index, ids in enumerate(groups):
+            labels[ids] = index
+        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 32, 0.2)
+        _, labels, centers = cv2.kmeans(
+            pixels, k, labels, criteria, 1, cv2.KMEANS_USE_INITIAL_LABELS
+        )
+        counts = np.bincount(labels.ravel(), minlength=k)
+        order = np.argsort(-counts, kind="stable")
+        return [tuple(centers[i].round().astype(int).tolist()) for i in order]
 
     def _extract_metadata(self, image: np.ndarray) -> Dict[str, Any]:
         """提取图像元数据"""
@@ -557,7 +561,7 @@ class ImageIndexDatabase:
     使用ChromaDB存储和检索图像特征
     """
 
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, *, memory_only=False):
         """
         初始化数据库
 
@@ -568,7 +572,10 @@ class ImageIndexDatabase:
         self.collection = None
         self.feature_extractor = ImageFeatureExtractor()
 
-        self._init_database()
+        if memory_only:
+            self.memory_index = []
+        else:
+            self._init_database()
 
     def _init_database(self):
         """初始化ChromaDB"""
@@ -588,7 +595,10 @@ class ImageIndexDatabase:
             print(f"ChromaDB初始化失败: {e}")
             self.memory_index = []
 
-    def add_image(self, image_path: str, image: Optional[np.ndarray] = None, group: str = "默认") -> str:
+    def add_image(
+        self, image_path: str, image: Optional[np.ndarray] = None,
+        group: str = "默认", *, require_semantic=False,
+    ) -> str:
         """
         添加图像到索引 (增强版：存储多种特征)
 
@@ -611,6 +621,8 @@ class ImageIndexDatabase:
 
         # 提取特征 (包含新的纹理和边缘特征)
         features = self.feature_extractor.extract_features(image, image_path)
+        if require_semantic and features.metadata["feature_space"] != "clip":
+            raise RuntimeError("未能生成 CLIP 特征，保留原有索引")
 
         # 生成唯一ID
         image_id = hashlib.md5(image_path.encode()).hexdigest()
@@ -670,17 +682,12 @@ class ImageIndexDatabase:
         if self.feature_extractor.model is None:
             raise RuntimeError("请先下载 CLIP 图像模型再重建语义索引")
 
-        # 先取路径快照；无需把所有图片的高维向量和统计特征常驻内存。
-        if self.collection is not None:
-            rows = self.collection.get(where={"path": {"$ne": ""}}, include=["metadatas"])
-            images = [(m["path"], m.get("group", "默认")) for m in rows["metadatas"]]
-        else:
-            images = [(m["path"], m.get("group", "默认")) for m in
-                      (item["metadata"] for item in self.memory_index) if m.get("path")]
+        # Keep a snapshot of paths without retaining all metadata or embeddings.
+        images = [(m["path"], m.get("group", "默认")) for _, m, _ in self._records()]
         rebuilt = 0
         for index, (path, group) in enumerate(images, 1):
             try:
-                self.add_image(path, group=group)
+                self.add_image(path, group=group, require_semantic=True)
                 rebuilt += 1
             except Exception:
                 logger.exception("重建失败 %s", path)
@@ -688,269 +695,140 @@ class ImageIndexDatabase:
                 progress_callback(index, len(images))
         return rebuilt
 
-    def search_similar(self, query_image: np.ndarray, top_k: int = 5,
-                       filter_criteria: Optional[Dict] = None) -> List[Dict[str, Any]]:
-        """
-        搜索相似图像
+    def _records(self, group="全部", *, embeddings=False, markers=False):
+        """Yield bounded pages for name lookup, metadata filters and rebuilds."""
+        if self.collection is None:
+            for item in self.memory_index:
+                meta = item["metadata"]
+                if (markers or meta.get("path")) and (group == "全部" or meta.get("group", "默认") == group):
+                    yield item["id"], meta, item.get("embedding") if embeddings else None
+            return
+        include = ["metadatas", "embeddings"] if embeddings else ["metadatas"]
+        where = {"group": group} if group != "全部" else None
+        size = 64 if low_memory() else 256
+        offset = 0
+        while True:
+            page = self.collection.get(limit=size, offset=offset, where=where, include=include)
+            for i, key in enumerate(page["ids"]):
+                meta = page["metadatas"][i]
+                if markers or meta.get("path"):
+                    yield key, meta, page["embeddings"][i] if embeddings else None
+            if len(page["ids"]) < size:
+                return
+            offset += size
 
-        Args:
-            query_image: 查询图像
-            top_k: 返回结果数量
-            filter_criteria: 过滤条件
+    @staticmethod
+    def _space(meta, embedding):
+        # Before the explicit tag, the colour/shape/LBP fallback had 269
+        # components padded with zeros to match the 512-dimensional index.
+        if "feature_space" in meta:
+            return meta["feature_space"]
+        return "clip" if np.any(embedding[269:]) else "traditional"
 
-        Returns:
-            相似图像列表
-        """
-        # 提取查询特征
-        query_features = self.feature_extractor.extract_features(query_image)
-
-        if self.collection is not None:
-            results = self.collection.query(
-                query_embeddings=[query_features.embedding.tolist()],
-                n_results=top_k,
-                where=filter_criteria or {"path": {"$ne": ""}}
+    def _vector_matches(self, query, space, limit, group, filters, criteria=None):
+        if self.collection is not None and not filters.filtered:
+            # Eliminate incompatible vectors and group markers before nearest-neighbour
+            # search. The negative condition keeps existing untagged rows eligible.
+            other = "traditional" if space == "clip" else "clip"
+            conditions = [{"path": {"$ne": ""}}, {"feature_space": {"$ne": other}}]
+            if group != "全部":
+                conditions.append({"group": group})
+            if criteria:
+                conditions.append(criteria)
+            rows = self.collection.query(
+                query_embeddings=[query.tolist()],
+                n_results=limit,
+                where={"$and": conditions},
+                include=["metadatas", "embeddings"],
             )
-
-            similar_images = []
-            for i, image_id in enumerate(results['ids'][0]):
-                metadata = results['metadatas'][0][i]
-                distance = results['distances'][0][i] if 'distances' in results else 0
-
-                similar_images.append({
-                    "id": image_id,
-                    "path": metadata.get("path", ""),
-                    "similarity": 1 - distance,  # 转换为相似度
-                    "metadata": metadata
-                })
-
-            return similar_images
+            records = zip(rows["ids"][0], rows["metadatas"][0], rows["embeddings"][0])
         else:
-            # 内存索引搜索
-            return self._memory_search(query_features.embedding, top_k)
+            # For colour and orientation filters, search the eligible set exactly.
+            # Filtering only the first nearest neighbours can miss every valid row.
+            records = self._records(group, embeddings=True)
 
-    def _memory_search(self, query_embedding: np.ndarray, top_k: int) -> List[Dict[str, Any]]:
-        """内存索引搜索"""
-        if not self.memory_index:
-            return []
-
-        similarities = []
-        for item in self.memory_index:
-            if not item["metadata"].get("path"):
+        for key, meta, vector in records:
+            if not meta.get("path") or vector is None or self._space(meta, vector) != space:
                 continue
-            sim = np.dot(query_embedding, item["embedding"])
-            similarities.append((sim, item))
-
-        similarities.sort(key=lambda x: x[0], reverse=True)
-
-        results = []
-        for sim, item in similarities[:top_k]:
-            results.append({
-                "id": item["id"],
-                "path": item["metadata"].get("path", ""),
-                "similarity": float(sim),
-                "metadata": item["metadata"]
-            })
-
-        return results
-
-    def search_by_text(self, text_query: str, top_k: int = 5,
-                      use_multi_feature: bool = True) -> List[Dict[str, Any]]:
-        """
-        通过文本描述搜索图像（增强版：多特征综合搜索）
-
-        改进:
-        - 支持多语言CLIP直接搜索中文
-        - 结合语义、颜色、纹理等多特征综合评分
-        - 动态调整各特征权重
-
-        Args:
-            text_query: 文本查询
-            top_k: 返回数量
-            use_multi_feature: 是否使用多特征综合搜索
-
-        Returns:
-            匹配的图像列表
-        """
-        results = []
-        seen_ids = set()
-
-        # 1. 首先进行名称/路径匹配搜索
-        name_results = self.search_by_name(text_query, top_k)
-        for item in name_results:
-            if item['id'] not in seen_ids:
-                seen_ids.add(item['id'])
-                item['match_type'] = 'name'
-                results.append(item)
-
-        # 如果名称搜索已找到足够结果，直接返回
-        if len(results) >= top_k:
-            return results[:top_k]
-
-        # 2. 如果 CLIP 模型可用，进行语义搜索
-        if not self.feature_extractor._model_init_attempted:
-            self.feature_extractor._init_model()
-
-        # 语义搜索相似度阈值 (多语言模型可以降低阈值)
-        SIMILARITY_THRESHOLD = 0.20 if self.feature_extractor._is_multilingual else 0.23
-
-        if self.feature_extractor.model is not None:
-            try:
-                # 多语言模型直接使用原文搜索，否则翻译
-                if self.feature_extractor._is_multilingual:
-                    search_query = text_query
-                    print(f"[搜索] 使用多语言CLIP直接搜索: {text_query}")
-                else:
-                    search_query = self._translate_to_english(text_query)
-                    print(f"[搜索] 使用CLIP语义搜索: {text_query} -> {search_query}")
-
-                text_embedding = self.feature_extractor.model.encode(search_query, normalize_embeddings=True)
-
-                if self.collection is not None:
-                    # 获取更多候选结果用于多特征重排序
-                    n_candidates = min(top_k * 5, 100) if use_multi_feature else min(top_k * 3, 50)
-
-                    query_results = self.collection.query(
-                        query_embeddings=[text_embedding.tolist()],
-                        n_results=n_candidates,
-                        include=['metadatas', 'distances', 'embeddings']
-                    )
-
-                    candidates = []
-                    for i, image_id in enumerate(query_results['ids'][0]):
-                        if image_id in seen_ids:
-                            continue
-                        if image_id.startswith("__group__"):
-                            continue
-
-                        metadata = query_results['metadatas'][0][i]
-                        if not metadata.get("path"):
-                            continue
-
-                        distance = query_results['distances'][0][i] if 'distances' in query_results else 0
-                        semantic_similarity = 1 - distance
-
-                        candidates.append({
-                            "id": image_id,
-                            "path": metadata.get("path", ""),
-                            "semantic_similarity": semantic_similarity,
-                            "metadata": metadata,
-                            "embedding": query_results.get('embeddings', [[]])[0][i] if query_results.get('embeddings') is not None else None
-                        })
-
-                    # 3. 多特征综合评分
-                    if use_multi_feature and candidates:
-                        candidates = self._multi_feature_rerank(
-                            candidates, text_query, text_embedding
-                        )
-
-                    # 过滤和添加结果
-                    for candidate in candidates:
-                        final_score = candidate.get('final_score', candidate['semantic_similarity'])
-
-                        print(f"  - {Path(candidate['path']).name}: "
-                              f"语义={candidate['semantic_similarity']:.3f}, "
-                              f"综合={final_score:.3f}")
-
-                        if final_score < SIMILARITY_THRESHOLD:
-                            continue
-
-                        seen_ids.add(candidate['id'])
-                        results.append({
-                            "id": candidate['id'],
-                            "path": candidate['path'],
-                            "similarity": final_score,
-                            "semantic_similarity": candidate['semantic_similarity'],
-                            "metadata": candidate['metadata'],
-                            "match_type": 'semantic'
-                        })
-
-                        if len(results) >= top_k:
-                            break
-                else:
-                    semantic_results = self._memory_search(text_embedding, top_k * 3)
-                    for item in semantic_results:
-                        if item['id'] not in seen_ids:
-                            if item.get('similarity', 0) < SIMILARITY_THRESHOLD:
-                                continue
-                            seen_ids.add(item['id'])
-                            item['match_type'] = 'semantic'
-                            results.append(item)
-                            if len(results) >= top_k:
-                                break
-
-            except Exception as e:
-                print(f"语义搜索失败: {e}")
-                import traceback
-                traceback.print_exc()
-        else:
-            print(f"[搜索] CLIP模型未加载，仅使用名称搜索")
-
-        # 按相似度排序后返回
-        results.sort(key=lambda x: x.get('similarity', 0), reverse=True)
-        print(f"[搜索] 找到 {len(results)} 个结果")
-        return results[:top_k]
-
-    def _multi_feature_rerank(self, candidates: List[Dict], text_query: str,
-                             text_embedding: np.ndarray) -> List[Dict]:
-        """
-        多特征综合重排序
-
-        综合语义、颜色、纹理等多种特征进行评分
-
-        Args:
-            candidates: 候选图像列表
-            text_query: 原始文本查询
-            text_embedding: 文本embedding
-
-        Returns:
-            重排序后的候选列表
-        """
-        # 特征权重配置
-        WEIGHTS = {
-            'semantic': 0.6,      # 语义特征权重
-            'color': 0.2,         # 颜色特征权重
-            'brightness': 0.1,    # 亮度特征权重
-            'texture': 0.1,       # 纹理特征权重
-        }
-
-        # 解析查询中的颜色关键词
-        color_keywords = self._extract_color_keywords(text_query)
-        brightness_keywords = self._extract_brightness_keywords(text_query)
-
-        for candidate in candidates:
-            scores = {
-                'semantic': candidate['semantic_similarity']
+            if self.collection is None and criteria and not matches_criteria(meta, criteria):
+                continue
+            match = filters.match(meta)
+            if match is None:
+                continue
+            vector = np.asarray(vector, dtype=np.float32)
+            if query.shape != vector.shape:
+                continue
+            norm = float(np.linalg.norm(vector))
+            if not np.isfinite(norm) or norm <= 0:
+                continue
+            cosine = float(np.einsum("i,i->", query, vector)) / norm
+            yield {
+                "id": key, "path": meta["path"], "metadata": meta,
+                "similarity": max(-1.0, min(1.0, cosine)), "palette_score": match,
             }
 
-            metadata = candidate['metadata']
+    def search_similar(self, query_image: np.ndarray, top_k: int = 5,
+                       filter_criteria: Optional[Dict] = None) -> List[Dict[str, Any]]:
+        """Match only vectors from the same extractor as the query image."""
+        if top_k <= 0:
+            return []
+        features = self.feature_extractor.extract_features(query_image)
+        matches = self._vector_matches(
+            features.embedding, features.metadata["feature_space"], top_k,
+            "全部", LibraryQuery(), filter_criteria,
+        )
+        return heapq.nlargest(top_k, matches, key=lambda row: row["similarity"])
 
-            # 颜色匹配评分
-            if color_keywords:
-                color_score = self._compute_color_match_score(metadata, color_keywords)
-                scores['color'] = color_score
-            else:
-                scores['color'] = 0.5  # 中性分数
+    def search_by_text(
+        self, text_query: str, top_k: int = 5,
+        use_multi_feature: bool = True, *, group: str = "全部",
+    ) -> List[Dict[str, Any]]:
+        """Name, offline visual filters and optional multilingual CLIP search."""
+        query = LibraryQuery.parse(text_query)
+        if top_k <= 0 or not (query.filtered or query.text):
+            return []
+        results = self._name_matches(query, top_k, group)
+        if not query.text or len(results) >= top_k:
+            return results
+        extractor = self.feature_extractor
+        if not extractor._model_init_attempted:
+            extractor._init_model()
+        if extractor.model is None:
+            return results
+        try:
+            prompt = query.text if extractor._is_multilingual else self._translate_to_english(query.text)
+            embedding = unit_vectors(extractor.model, prompt, (extractor.embedding_dim,))
+        except Exception as exc:
+            logger.warning("文本编码失败，保留名称搜索结果 %s", exc)
+            return results
 
-            # 亮度匹配评分
-            if brightness_keywords:
-                brightness = metadata.get('brightness', 128)
-                brightness_score = self._compute_brightness_match_score(brightness, brightness_keywords)
-                scores['brightness'] = brightness_score
-            else:
-                scores['brightness'] = 0.5
+        seen = {r["id"] for r in results}
+        threshold = 0.20 if extractor._is_multilingual else 0.23
+        count = max(top_k, min(top_k * 5, 300))
+        rows = self._vector_matches(embedding, "clip", count, group, query)
+        colors = self._extract_color_keywords(query.text) if use_multi_feature else []
+        light = self._extract_brightness_keywords(query.text) if use_multi_feature else {}
 
-            # 纹理复杂度评分 (根据查询需求)
-            contrast = metadata.get('contrast', 50)
-            scores['texture'] = min(contrast / 100, 1.0)
+        def scored():
+            for row in rows:
+                score = row["similarity"]
+                if row["id"] in seen or score < threshold:
+                    continue
+                row["semantic_similarity"] = score
+                row["match_type"] = "semantic"
+                # A neutral or missing colour/brightness request contributes nothing.
+                # Always threshold the actual cosine before adding visual evidence.
+                meta = row["metadata"]
+                if query.color:
+                    score = 0.85 * score + 0.15 * row["palette_score"]
+                elif colors and meta.get("dominant_colors"):
+                    score = 0.85 * score + 0.15 * self._compute_color_match_score(meta, colors)
+                if light.get("bright") != light.get("dark") and "brightness" in meta:
+                    score = 0.9 * score + 0.1 * self._compute_brightness_match_score(meta["brightness"], light)
+                row["similarity"] = score
+                yield row
 
-            # 计算加权综合得分
-            final_score = sum(WEIGHTS[k] * scores.get(k, 0.5) for k in WEIGHTS)
-            candidate['final_score'] = final_score
-            candidate['score_breakdown'] = scores
-
-        # 按综合得分排序
-        candidates.sort(key=lambda x: x['final_score'], reverse=True)
-        return candidates
+        return results + heapq.nlargest(top_k - len(results), scored(), key=lambda row: row["similarity"])
 
     def _extract_color_keywords(self, text: str) -> List[str]:
         """从查询文本中提取颜色关键词"""
@@ -1231,90 +1109,28 @@ class ImageIndexDatabase:
         # 如果仍有中文，返回原文（可能匹配名称）
         return text
 
+    def _name_matches(self, query, top_k, group):
+        term = query.text.casefold()
+
+        def matching():
+            for key, meta, _ in self._records(group):
+                path = meta["path"]
+                if term and term not in path.casefold() and term not in str(meta.get("name", "")).casefold():
+                    continue
+                score = query.match(meta)
+                if score is not None:
+                    yield {
+                        "id": key, "path": path, "metadata": meta,
+                        "similarity": score, "match_type": "name" if term else "filter",
+                    }
+
+        if query.color:
+            return heapq.nlargest(top_k, matching(), key=lambda row: row["similarity"])
+        return list(islice(matching(), top_k))
+
     def search_by_name(self, query: str, top_k: int = 20) -> List[Dict[str, Any]]:
-        """
-        通过名称/路径关键词搜索图像
-
-        Args:
-            query: 搜索关键词
-            top_k: 返回数量
-
-        Returns:
-            匹配的图像列表
-        """
-        results = []
-        query_lower = query.lower()
-
-        if self.collection is not None:
-            try:
-                # 获取所有图像并进行名称匹配
-                all_images = self.collection.get(include=['metadatas'])
-
-                if all_images and all_images['ids']:
-                    for i, image_id in enumerate(all_images['ids']):
-                        # 跳过分组标记
-                        if image_id.startswith("__group__"):
-                            continue
-
-                        metadata = all_images['metadatas'][i]
-
-                        # 跳过空路径
-                        path = metadata.get("path", "")
-                        if not path:
-                            continue
-
-                        # 检查名称匹配
-                        name = metadata.get("name", "")
-                        filename = Path(path).stem if path else ""
-
-                        # 在名称、文件名、路径中搜索
-                        if (query_lower in name.lower() or
-                            query_lower in filename.lower() or
-                            query_lower in path.lower()):
-
-                            results.append({
-                                "id": image_id,
-                                "path": path,
-                                "similarity": 1.0,  # 名称匹配给高相似度
-                                "metadata": metadata
-                            })
-
-                            if len(results) >= top_k:
-                                break
-
-            except Exception as e:
-                print(f"名称搜索失败: {e}")
-        else:
-            # 内存模式搜索
-            for item in self.memory_index:
-                # 跳过分组标记
-                if item['id'].startswith("__group__"):
-                    continue
-
-                metadata = item['metadata']
-                path = metadata.get("path", "")
-
-                if not path:
-                    continue
-
-                name = metadata.get("name", "")
-                filename = Path(path).stem if path else ""
-
-                if (query_lower in name.lower() or
-                    query_lower in filename.lower() or
-                    query_lower in path.lower()):
-
-                    results.append({
-                        "id": item["id"],
-                        "path": path,
-                        "similarity": 1.0,
-                        "metadata": metadata
-                    })
-
-                    if len(results) >= top_k:
-                        break
-
-        return results
+        """Search literal names and paths, including names containing filter syntax."""
+        return self._name_matches(LibraryQuery(query), max(0, top_k), "全部")
 
     def get_image_count(self) -> int:
         """获取索引中的图像数量"""
@@ -1446,23 +1262,8 @@ class ImageIndexDatabase:
                     item['metadata']['group'] = new_name
 
     def get_groups(self) -> List[str]:
-        """获取所有分组"""
-        groups = set(["默认"])
-
-        if self.collection is not None:
-             try:
-                results = self.collection.get(include=['metadatas'])
-                for meta in results['metadatas']:
-                    if 'group' in meta:
-                        groups.add(meta['group'])
-             except Exception:
-                pass
-        else:
-            for item in self.memory_index:
-                if 'group' in item['metadata']:
-                    groups.add(item['metadata']['group'])
-
-        return sorted(list(groups))
+        """List groups without loading the whole index into memory."""
+        return sorted({"默认"} | {m["group"] for _, m, _ in self._records(markers=True) if m.get("group")})
 
     def get_images_by_group(self, group: str, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
         """按分组获取图像（排除分组标记）"""

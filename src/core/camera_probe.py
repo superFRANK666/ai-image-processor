@@ -1,9 +1,9 @@
 """Offline inference smoke test on an isolated, deterministic synthetic scene."""
 
-from time import perf_counter
-
 import cv2
 import numpy as np
+
+from .model_status import measured
 
 
 def scene():
@@ -53,19 +53,5 @@ def _depth(image, use_gpu):
 
 def probe(key, expected):
     run = {"mobile-sam": _segment, "depth-anything-small": _depth}[key]
-    start = perf_counter()
-    try:
-        # A fresh model per test protects the user's active image and SAM cache.
-        actual, metrics = run(scene(), expected != "cpu")
-    except Exception as exc:  # noqa: BLE001 - report a broken optional backend separately
-        return {"state": "failed", "detail": str(exc) or type(exc).__name__}
-    duration = round((perf_counter() - start) * 1000)
-    ok = actual == expected
-    label = "通过" if ok else f"未使用首选设备 {expected.upper()}"
-    return {
-        "state": "passed" if ok else "fallback",
-        "device": actual,
-        "elapsed_ms": duration,
-        "detail": f"{label} · {actual.upper()} · {duration} ms",
-        **metrics,
-    }
+    # A fresh model per test protects the user's active image and SAM cache.
+    return measured(expected, lambda: run(scene(), expected != "cpu"))

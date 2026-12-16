@@ -223,6 +223,93 @@ def test_probe_rejects_a_nonempty_but_unrelated_mask(monkeypatch):
     assert result["state"] == "failed" and "交并比" in result["detail"]
 
 
+def test_encoder_probes_compare_correct_pairs_and_do_not_load_unverified_models(
+    local_models, monkeypatch, capsys
+):
+    from src.core import encoder_probe
+
+    root, data = local_models
+    for entry in model_status.ENCODER_FILES.values():
+        folder = root / entry["repo"].split("/")[-1]
+        folder.mkdir(parents=True)
+        monkeypatch.setitem(
+            entry, "files", {"weights": (len(data), hashlib.sha256(data).hexdigest())}
+        )
+        (folder / "weights").write_bytes(data)
+
+    monkeypatch.setenv("AIP_DEVICE", "cpu")
+    encoder = Mock(device="cpu")
+    clip = np.eye(2, 512, dtype=np.float32)
+    paired = np.tile(np.eye(2, 384, dtype=np.float32), (2, 1))
+    encoder.encode.side_effect = [clip, clip, clip, paired]
+    factory = Mock(return_value=encoder)
+    monkeypatch.setattr(encoder_probe, "load_encoder", factory)
+    assert models.main(["--probe-encoders", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["models"]
+    assert [r["probe"]["dimensions"] for r in rows] == [512, 512, 384]
+    assert all(r["probe"]["correct"] == 2 for r in rows)
+    assert all(call.kwargs["local_files_only"] for call in factory.call_args_list)
+    encoder.encode.side_effect = [clip, clip[::-1], paired]
+    assert models.main(["--probe-encoders", "--json"]) == 1
+    rows = json.loads(capsys.readouterr().out)["models"]
+    assert [r["probe"]["state"] for r in rows] == ["failed", "skipped", "passed"]
+    (root / "clip-ViT-B-32" / "weights").unlink()
+    encoder.encode.side_effect = [paired]
+    factory.reset_mock()
+    assert models.main(["--probe-encoders", "--json"]) == 1
+    assert factory.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "device,key,eager",
+    [
+        ("cpu", "multilingual", False),
+        ("cuda", "multilingual", False),
+        ("mps", "clip", False),
+        ("mps", "minilm", False),
+        ("mps", "multilingual", True),
+    ],
+)
+def test_mps_attention_workaround_is_specific(monkeypatch, device, key, eager):
+    from types import SimpleNamespace
+
+    from src.ai import encoders
+
+    constructor = Mock()
+    monkeypatch.setitem(sys.modules, "torch", Mock())
+    monkeypatch.setitem(
+        sys.modules,
+        "sentence_transformers",
+        SimpleNamespace(SentenceTransformer=constructor),
+    )
+    monkeypatch.setattr(encoders, "torch_device", lambda *_: device)
+    kwargs = {"local_files_only": True}
+    path = model_status.ENCODERS[key]
+    encoders.load_encoder(path, **kwargs)
+    if eager:
+        kwargs["model_kwargs"] = {"attn_implementation": "eager"}
+    constructor.assert_called_once_with(path, device=device, **kwargs)
+
+
+def test_older_encoder_api_retries_cpu_without_unavailable_options(monkeypatch):
+    from types import SimpleNamespace
+
+    from src.ai import encoders
+
+    encoder = Mock()
+    constructor = Mock(side_effect=[TypeError("model_kwargs"), encoder])
+    monkeypatch.setitem(sys.modules, "torch", Mock())
+    monkeypatch.setitem(
+        sys.modules,
+        "sentence_transformers",
+        SimpleNamespace(SentenceTransformer=constructor),
+    )
+    monkeypatch.setattr(encoders, "torch_device", lambda *_: "mps")
+    path = model_status.ENCODERS["multilingual"]
+    assert encoders.load_encoder(path, local_files_only=True) is encoder
+    constructor.assert_called_with(path, device="cpu", local_files_only=True)
+
+
 def test_desktop_inspection_keeps_photo_and_selection(
     app, editor, local_models, monkeypatch
 ):

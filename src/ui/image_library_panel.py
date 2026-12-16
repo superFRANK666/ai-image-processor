@@ -8,6 +8,7 @@ from pathlib import Path
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 
 from .thumbnails import load_thumbnail
+from .library_filters import LibraryFilterButton
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QGridLayout, QLineEdit, QMenu, QComboBox, QInputDialog
@@ -161,18 +162,28 @@ class ImageLibraryPanel(QWidget):
         search_layout = QHBoxLayout()
 
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("搜索图像...")
         self.search_input.returnPressed.connect(self._on_search)
-        search_layout.addWidget(self.search_input)
+        search_layout.addWidget(self.search_input, 1)
+        self.filter_btn = LibraryFilterButton(self.search_input, self._on_search)
+        search_layout.addWidget(self.filter_btn)
+        self.search_btn = QPushButton("搜索")
+        self.search_btn.setProperty("primary", True)
+        self.search_btn.clicked.connect(self._on_search)
+        search_layout.addWidget(self.search_btn)
+        layout.addLayout(search_layout)
 
         # 分组筛选
+        tools = QHBoxLayout()
         self.group_combo = QComboBox()
+        self.group_combo.setAccessibleName("搜索分组")
+        self.group_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.group_combo.setMinimumContentsLength(4)
         self.group_combo.addItem("全部")
         self.group_combo.addItem("默认")
         self.group_combo.currentIndexChanged.connect(self._on_group_changed)
         self.group_combo.setContextMenuPolicy(Qt.CustomContextMenu)
         self.group_combo.customContextMenuRequested.connect(self._on_group_context_menu)
-        search_layout.addWidget(self.group_combo)
+        tools.addWidget(self.group_combo, 1)
 
         # 新建分组
         self.new_group_btn = QPushButton()
@@ -199,36 +210,24 @@ class ImageLibraryPanel(QWidget):
             }
         """)
         self.new_group_btn.clicked.connect(self._on_new_group)
-        search_layout.addWidget(self.new_group_btn)
-        
-        # 增加重命名图片按钮 (移除，改为双击名称)
-        # self.rename_btn = QPushButton("命名")
-        # self.rename_btn.setToolTip("重命名选中图片的显示名称/标签")
-        # self.rename_btn.clicked.connect(self._on_rename_clicked)
-        # self.rename_btn.setEnabled(False) # 初始禁用
-        # search_layout.addWidget(self.rename_btn)
-
+        tools.addWidget(self.new_group_btn)
 
         self.import_btn = QPushButton("导入")
         self.import_btn.setToolTip("导入图片到库")
         self.import_btn.clicked.connect(self._on_import_btn_clicked)
-        search_layout.addWidget(self.import_btn)
-
-        self.search_btn = QPushButton("搜索")
-        self.search_btn.clicked.connect(self._on_search)
-        search_layout.addWidget(self.search_btn)
+        tools.addWidget(self.import_btn)
 
         self.refresh_btn = QPushButton("刷新")
-        self.refresh_btn.clicked.connect(self.refresh)
-        search_layout.addWidget(self.refresh_btn)
+        self.refresh_btn.clicked.connect(self._on_search)
+        tools.addWidget(self.refresh_btn)
 
         # 重建索引按钮
         self.rebuild_btn = QPushButton("重建索引")
         self.rebuild_btn.setToolTip("重建所有图片的语义索引（用于改进搜索）")
         self.rebuild_btn.clicked.connect(self._on_rebuild_index)
-        search_layout.addWidget(self.rebuild_btn)
+        tools.addWidget(self.rebuild_btn)
 
-        layout.addLayout(search_layout)
+        layout.addLayout(tools)
 
         # 状态标签
         count = 0
@@ -248,6 +247,7 @@ class ImageLibraryPanel(QWidget):
 
         self.thumbnail_widget = QWidget()
         self.thumbnail_layout = QGridLayout(self.thumbnail_widget)
+        self.thumbnail_layout.setContentsMargins(5, 5, 5, 5)
         self.thumbnail_layout.setSpacing(5)
         self.thumbnail_layout.setAlignment(Qt.AlignTop | Qt.AlignLeft)
 
@@ -272,11 +272,10 @@ class ImageLibraryPanel(QWidget):
             self.group_combo.setCurrentIndex(0)
         self.group_combo.blockSignals(False)
 
-        current_filter = self.group_combo.currentText()
-        if current_filter == "全部":
-             self._load_images("全部")
+        if self.search_input.text().strip() and self.isEnabled():
+            self._on_search()
         else:
-             self._load_images(current_filter)
+            self._load_images(self.group_combo.currentText())
 
     def _load_images(self, group: str):
         """加载特定分组图像"""
@@ -286,7 +285,7 @@ class ImageLibraryPanel(QWidget):
             
         images = self.image_db.get_images_by_group(group, limit=50) # 简单取前50张
         self.show_search_results(images)
-        self.status_bar_update(len(images))
+        self.status_bar_update(len(self._thumbnails))
 
     def status_bar_update(self, count):
          try:
@@ -301,9 +300,6 @@ class ImageLibraryPanel(QWidget):
     def _clear_thumbnails(self):
         """清除所有缩略图"""
         self.selected_thumb = None
-        # self.rename_btn.setEnabled(False) # 移除
-        for thumb in self._thumbnails:
-            thumb.deleteLater()
         self._thumbnails.clear()
 
         # 清除布局中的所有项
@@ -320,14 +316,8 @@ class ImageLibraryPanel(QWidget):
             self.status_label.setText("未找到匹配的图片")
             return
 
-        self.status_label.setText(f"找到 {len(results)} 张相似图片")
-
-        # 计算每行显示的数量
-        panel_width = self.width() - 30
         thumb_size = 120
-        cols = max(1, panel_width // (thumb_size + 5))
-
-        for i, result in enumerate(results):
+        for result in results:
             image_path = result.get("path", "")
             if not image_path or not Path(image_path).exists():
                 continue
@@ -342,22 +332,23 @@ class ImageLibraryPanel(QWidget):
             thumb.rename_requested.connect(self._on_rename_requested_from_thumb)
             thumb.delete_requested.connect(self._on_delete_requested_from_thumb)
 
-            row = i // cols
-            col = i % cols
-            self.thumbnail_layout.addWidget(thumb, row, col)
             self._thumbnails.append(thumb)
 
-            # 添加相似度标签
-            similarity = result.get("similarity", 0)
-            if similarity > 0:
-                thumb.setToolTip(f"{name}\n相似度: {similarity:.2%}\n{image_path}")
-
-            # thumb.setToolTip(f"{name}\n相似度: {similarity:.2%}\n{image_path}") # 已经在上面设置了
-            
-            # 可以在缩略图下方显示名字? 为了简洁暂时不做，悬停显示即可
-            # 或者给ImageThumbnail增加显示名字的能力
-            # thumb.data_id = result.get("id") # 存储ID方便操作
-            # thumb.data_name = name
+            kind = result.get("match_type")
+            if kind == "filter":
+                detail = "画面筛选"
+            elif kind == "name":
+                detail = "名称或路径匹配"
+            elif kind == "semantic":
+                detail = f"语义匹配 · 余弦相似度 {result['semantic_similarity']:.3f}"
+            else:
+                detail = f"图像相似度 {result['similarity']:.3f}" if "similarity" in result else ""
+            thumb.setToolTip("\n".join(filter(None, (name, detail, image_path))))
+        self._arrange_thumbnails()
+        visible = len(self._thumbnails)
+        missing = len(results) - visible
+        suffix = f"，另有 {missing} 个文件已移走或无法访问" if missing else ""
+        self.status_label.setText(f"显示 {visible} 张匹配图片{suffix}")
 
     def _on_search(self):
         """执行搜索"""
@@ -428,14 +419,25 @@ class ImageLibraryPanel(QWidget):
     def resizeEvent(self, event):
         """窗口大小改变"""
         super().resizeEvent(event)
-        # 可以重新排列缩略图
+        self._arrange_thumbnails()
+
+    def _arrange_thumbnails(self):
+        if not self._thumbnails:
+            return
+        cols = max(1, (self.width() - 30) // 125)
+        if self.thumbnail_layout.count() and getattr(self, "_columns", None) == cols:
+            return
+        self._columns = cols
+        for index, thumb in enumerate(self._thumbnails):
+            self.thumbnail_layout.addWidget(thumb, *divmod(index, cols))
 
     def _on_group_changed(self, index):
         """分组改变"""
         # 防止递归刷新
         if self.group_combo.signalsBlocked():
             return
-        self.refresh()
+        self.group_combo.setToolTip(self.group_combo.currentText())
+        self._on_search()
 
     def _on_rename_clicked(self):
         """重命名图片（更新元数据中的name）"""
