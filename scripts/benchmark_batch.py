@@ -19,10 +19,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 def run(folder, args):
     from src.ai import ColorGradingParams
     from src.core.batch import ExportOptions, export_images, gather_sources
+    from src.core.runtime import configure_threads, low_memory
 
     if args.low_memory:
         os.environ["AIP_LOW_MEMORY"] = "1"
-        cv2.setNumThreads(1)
+    configure_threads()
     options = ExportOptions(
         folder / "output",
         max_edge=args.max_edge,
@@ -56,7 +57,8 @@ def run(folder, args):
                 "noise": args.noise,
                 "output": results[0].size,
                 "count": len(results),
-                "low_memory": args.low_memory,
+                "low_memory": low_memory(),
+                "opencv_threads": cv2.getNumThreads(),
                 "seconds": round(seconds, 3),
                 "peak_rss_mib": round(peak / 1024**2, 1),
                 "bytes": sum(r.bytes_written for r in results),

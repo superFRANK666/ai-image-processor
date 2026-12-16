@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 
 from ..core.config import MODELS_DIR
-from ..core.runtime import limited_image, low_memory
+from ..core.runtime import limited_image, low_memory, models_enabled
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 from ..utils.image_io import imread as imread_safe
@@ -233,12 +233,12 @@ class ImageFeatureExtractor:
         self.model = None
         self.image_model = None
         self.embedding_dim = 512
-        self._model_init_attempted = False
+        self._model_init_attempted = not models_enabled()
         self._init_lock = threading.Lock()
         self._is_multilingual = False  # 标记是否为多语言模型
 
         # 检查本地模型路径
-        if local_model_path is None:
+        if models_enabled() and local_model_path is None:
             # 优先使用多语言模型
             multilingual_path = MODELS_DIR / "clip-ViT-B-32-multilingual-v1"
             english_path = MODELS_DIR / "clip-ViT-B-32"
@@ -595,6 +595,15 @@ class ImageIndexDatabase:
             print(f"ChromaDB初始化失败: {e}")
             self.memory_index = []
 
+    def _existing_metadata(self, image_id):
+        if self.collection is not None:
+            rows = self.collection.get(ids=[image_id], include=["metadatas"])
+            return rows["metadatas"][0] if rows["ids"] else {}
+        return next(
+            (item["metadata"] for item in self.memory_index if item["id"] == image_id),
+            {},
+        )
+
     def add_image(
         self, image_path: str, image: Optional[np.ndarray] = None,
         group: str = "默认", *, require_semantic=False,
@@ -610,9 +619,16 @@ class ImageIndexDatabase:
         Returns:
             图像ID
         """
-        # 确保 CLIP 模型已加载（用于语义搜索）
-        if not self.feature_extractor._model_init_attempted:
-            self.feature_extractor._init_model()
+        image_id = hashlib.md5(image_path.encode()).hexdigest()
+        existing = self._existing_metadata(image_id)
+        if not models_enabled():
+            if require_semantic:
+                raise RuntimeError("本次启动已停用 AI 模型")
+            # Preserve CLIP and untagged legacy embeddings during a light session.
+            if existing and existing.get("feature_space") != "traditional":
+                if existing.get("group") != group:
+                    self.update_image_metadata(image_id, {"group": group})
+                return image_id
 
         if image is None:
             image = imread_safe(image_path)
@@ -624,11 +640,9 @@ class ImageIndexDatabase:
         if require_semantic and features.metadata["feature_space"] != "clip":
             raise RuntimeError("未能生成 CLIP 特征，保留原有索引")
 
-        # 生成唯一ID
-        image_id = hashlib.md5(image_path.encode()).hexdigest()
-
         # 准备元数据 (包含所有特征信息)
         metadata = {
+            **existing,
             "path": image_path,
             "group": group,
             "color_histogram": json.dumps(features.color_histogram.tolist()),
@@ -641,19 +655,12 @@ class ImageIndexDatabase:
 
         # 存储到数据库
         if self.collection is not None:
-            existing = self.collection.get(ids=[image_id], include=["metadatas"])
-            if existing["ids"]:
-                metadata = {**existing["metadatas"][0], **metadata}
             self.collection.upsert(
                 ids=[image_id],
                 embeddings=[features.embedding.tolist()],
                 metadatas=[metadata]
             )
         else:
-            for item in self.memory_index:
-                if item["id"] == image_id:
-                    metadata = {**item["metadata"], **metadata}
-                    break
             self.remove_image(image_id)
             self.memory_index.append({
                 "id": image_id,
@@ -675,6 +682,8 @@ class ImageIndexDatabase:
         Returns:
             重建的图片数量
         """
+        if not models_enabled():
+            raise RuntimeError("本次启动已停用 AI 模型，请以常规模式重建索引")
         # 确保 CLIP 模型已加载
         if not self.feature_extractor._model_init_attempted:
             self.feature_extractor._init_model()

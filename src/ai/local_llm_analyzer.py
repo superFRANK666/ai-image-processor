@@ -4,8 +4,7 @@
 """
 import json
 import os
-from ..core.runtime import torch_device
-import torch
+from ..core.runtime import models_enabled, torch_device
 from typing import Dict, Any, Optional
 from pathlib import Path
 from ..core.config import MODELS_DIR
@@ -77,6 +76,8 @@ class LocalLLMColorAnalyzer:
 
     def _load_model(self):
         """加载模型（支持量化和内存管理）"""
+        if not models_enabled():
+            raise RuntimeError("本次启动已停用 AI 模型")
         try:
             from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
             import torch
@@ -207,6 +208,8 @@ class LocalLLMColorAnalyzer:
             }
 
         try:
+            import torch
+
             # 构建对话
             messages = [
                 {"role": "system", "content": self.SYSTEM_PROMPT},
@@ -286,21 +289,21 @@ class LocalLLMColorAnalyzer:
 
     def unload(self):
         """卸载模型以释放内存"""
-        if self.model is not None:
-            del self.model
-            self.model = None
-        if self.tokenizer is not None:
-            del self.tokenizer
-            self.tokenizer = None
+        loaded = self.model is not None
+        self.model = None
+        self.tokenizer = None
+        if loaded and self.device in ("cuda", "mps"):
+            import torch
 
-        # 清理GPU缓存
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
-        print("✓ 模型已卸载，内存已释放")
+            if self.device == "cuda":
+                torch.cuda.empty_cache()
+            else:
+                torch.mps.empty_cache()
 
     def get_memory_usage(self) -> Dict[str, float]:
         """获取当前内存使用情况（GB）"""
+        import torch
+
         memory_info = {}
 
         if self.model is not None and torch.cuda.is_available():
@@ -318,7 +321,3 @@ class LocalLLMColorAnalyzer:
             pass
 
         return memory_info
-
-    def __del__(self):
-        """析构函数：确保资源释放"""
-        self.unload()

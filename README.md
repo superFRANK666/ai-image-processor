@@ -131,7 +131,7 @@ Helper launchers:
 - Windows: `run.bat`
 - Linux/macOS: `bash run.sh`
 
-Use `python main.py --low-memory` to reduce working memory and animation resolution. Add `--cpu` to disable accelerator inference. See [measurements and limitations](docs/PERFORMANCE.md).
+Use `python main.py --low-memory` to reduce working memory and animation resolution. Add `--cpu` to run models on the CPU. For a lighter session, run `python main.py --low-memory --no-ai`. This skips model loading and retains manual tools, rule-based edits, colour filters, GrabCut and traditional depth estimation. See [measurements and limitations](docs/PERFORMANCE.md).
 
 For batch export, drag a folder into the editor or use the toolbar's **批量导出** action. The headless command also accepts JSON recipes exported from the editor. It writes new copies and never overwrites existing files.
 

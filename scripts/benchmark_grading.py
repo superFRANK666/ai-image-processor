@@ -30,8 +30,9 @@ def main():
     if min(args.width, args.height) < 1:
         parser.error("Expected positive dimensions")
     from src.ai import ColorGradingEngine, ColorGradingParams
+    from src.core.runtime import configure_threads, low_memory
 
-    cv2.setNumThreads(1)
+    configure_threads(1)
     image = np.random.default_rng(57).integers(
         256, size=(args.height, args.width, 3), dtype=np.uint8
     )
@@ -83,7 +84,8 @@ def main():
             {
                 "shape": output.shape,
                 "local": args.local,
-                "low_memory": args.low_memory,
+                "low_memory": low_memory(),
+                "opencv_threads": cv2.getNumThreads(),
                 "seconds": round(elapsed, 3),
                 "peak_rss_mib": round(peak / 1024**2, 1),
                 "sha256": hashlib.sha256(output).hexdigest(),

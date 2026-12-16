@@ -27,9 +27,9 @@ def run(args, directory):
 
     from src.ai.image_retrieval import ImageFeatureExtractor, ImageIndexDatabase
     from src.core.model_status import report
+    from src.core.runtime import configure_threads
 
-    if args.low_memory:
-        cv2.setNumThreads(1)
+    configure_threads()
     keys = ["clip"] if args.english_only else ["clip", "multilingual"]
     checks = report(keys)
     if any(row["state"] != "verified" for row in checks["models"]):
@@ -91,6 +91,7 @@ def run(args, directory):
         "device": args.device,
         "storage": args.storage,
         "low_memory": checks["low_memory"],
+        "opencv_threads": cv2.getNumThreads(),
         "load_ms": round((loaded - start) * 1000, 1),
         "index_ms": round((indexed - loaded) * 1000, 1),
         "matches": matches,

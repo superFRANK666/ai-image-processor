@@ -136,7 +136,9 @@ def report(
     cancelled=lambda: False,
     progress=None,
 ):
-    from .runtime import low_memory, torch_device
+    import cv2
+
+    from .runtime import low_memory, models_enabled, torch_device
 
     rows = []
     for key in keys or MODELS:
@@ -145,13 +147,18 @@ def report(
         rows.append(inspect_model(MODELS_DIR, key, cancelled=cancelled))
         if progress:
             progress(len(rows))
-    try:
-        import torch
+    enabled = models_enabled()
+    device, version = "cpu", None
+    torch_threads = None
+    if enabled:
+        try:
+            import torch
 
-        device = torch_device(torch)
-        version = str(torch.__version__)
-    except (ImportError, OSError, RuntimeError, AttributeError):
-        device, version = "cpu", None
+            device = torch_device(torch)
+            version = str(torch.__version__)
+            torch_threads = torch.get_num_threads()
+        except (ImportError, OSError, RuntimeError, AttributeError):
+            pass
     visuals = {}
     completed = 0
     for row in rows:
@@ -162,7 +169,9 @@ def report(
             (probe_camera and key in FILES) or (probe_encoders and key in ENCODERS)
         ):
             continue
-        if row["state"] != "verified":
+        if not enabled:
+            row["probe"] = {"state": "skipped", "detail": "本次启动已停用 AI 模型"}
+        elif row["state"] != "verified":
             row["probe"] = {
                 "state": "skipped",
                 "detail": "未通过标准文件校验，已跳过",
@@ -183,6 +192,9 @@ def report(
         "models_dir": str(MODELS_DIR),
         "index_dir": str(IMAGE_INDEX_DIR),
         "torch_version": version,
+        "torch_threads": torch_threads,
+        "opencv_threads": cv2.getNumThreads(),
+        "models_enabled": enabled,
         "preferred_device": device,
         "low_memory": low_memory(),
         "models": rows,

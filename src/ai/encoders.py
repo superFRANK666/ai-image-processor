@@ -5,12 +5,14 @@ from pathlib import Path
 
 import numpy as np
 
-from ..core.runtime import torch_device
+from ..core.runtime import models_enabled, torch_device
 
 logger = logging.getLogger(__name__)
 
 
 def load_encoder(path, use_gpu=True, **kwargs):
+    if not models_enabled():
+        raise RuntimeError("本次启动已停用 AI 模型")
     import torch
     from sentence_transformers import SentenceTransformer
 

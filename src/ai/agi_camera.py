@@ -10,8 +10,9 @@ import cv2
 import math
 import logging
 from functools import cached_property
+from importlib import import_module
 from ..core.config import MODELS_DIR
-from ..core.runtime import limited_image, low_memory, torch_device
+from ..core.runtime import limited_image, low_memory, models_enabled, torch_device
 
 logger = logging.getLogger(__name__)
 
@@ -19,40 +20,41 @@ logger = logging.getLogger(__name__)
 from ..utils.image_io import imread as imread_safe
 from ..utils.pixels import blend_pixels, flatten_pixels
 
-try:
-    import onnxruntime as ort
-except ImportError:
-    ort = None
-
-try:
-    import open3d as o3d
-except ImportError:
-    o3d = None
-
-try:
-    import trimesh
-except ImportError:
-    trimesh = None
+ort = None
+if models_enabled():
+    try:
+        import onnxruntime as ort
+    except (ImportError, OSError):
+        pass
 
 torch = None
-try:
-    import torch
-    from transformers import AutoImageProcessor, AutoModelForDepthEstimation
-    HAS_TRANSFORMERS = True
-except ImportError:
-    HAS_TRANSFORMERS = False
-
-# MobileSAM 分割模型支持
+HAS_TRANSFORMERS = False
 HAS_MOBILE_SAM = False
-try:
-    from ..mobile_sam import sam_model_registry, SamPredictor
-    HAS_MOBILE_SAM = True
-except ImportError:
-    pass
+if models_enabled():
+    try:
+        import torch
+        from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+        HAS_TRANSFORMERS = True
+    except (ImportError, OSError, RuntimeError):
+        pass
+    try:
+        from ..mobile_sam import sam_model_registry, SamPredictor
+        HAS_MOBILE_SAM = True
+    except (ImportError, OSError, RuntimeError):
+        pass
 
 # 导入几何工具类 (使用相对导入)
 from ..utils.geometry_utils import GeometryUtils
 
+
+def _geometry_library(name):
+    # Import only for an actual render/export. Some Open3D installations
+    # pull in machine-learning runtimes when imported.
+    try:
+        return import_module(name)
+    except (ImportError, OSError, RuntimeError) as exc:
+        logger.debug("无法使用 %s: %s", name, exc)
+        return None
 
 
 @dataclass
@@ -102,7 +104,7 @@ class ObjectSegmenter:
 
     def _load_model(self):
         """加载MobileSAM模型"""
-        if not HAS_MOBILE_SAM:
+        if not models_enabled() or not HAS_MOBILE_SAM:
             return
 
         model_path = MODELS_DIR / "mobile-sam" / "mobile_sam.pt"
@@ -471,6 +473,8 @@ class DepthEstimator:
 
     def _load_model(self):
         """加载深度估计模型"""
+        if not models_enabled():
+            return
         path = Path(self.model_path) if self.model_path else MODELS_DIR / "depth-anything-small"
         if path.is_file() and ort is not None:
             try:
@@ -836,7 +840,7 @@ class Animation3DRenderer:
         """
         self.width = width
         self.height = height
-        self.use_open3d = o3d is not None
+        self.use_open3d = True
 
     def render_rotation_frames(self, mesh: Mesh3D, num_frames: int = 60,
                                rotation_axis: str = 'y') -> List[np.ndarray]:
@@ -854,12 +858,13 @@ class Animation3DRenderer:
         import threading
         # Open3D 的可视化窗口必须在主线程创建，后台渲染走 CPU 路径。
         if self.use_open3d and threading.current_thread() is threading.main_thread():
-            return self._render_with_open3d(mesh, num_frames, rotation_axis)
-        else:
-            return self._render_simple(mesh, num_frames, rotation_axis)
+            o3d = _geometry_library("open3d")
+            if o3d is not None:
+                return self._render_with_open3d(mesh, num_frames, rotation_axis, o3d)
+        return self._render_simple(mesh, num_frames, rotation_axis)
 
     def _render_with_open3d(self, mesh: Mesh3D, num_frames: int,
-                            rotation_axis: str) -> List[np.ndarray]:
+                            rotation_axis: str, o3d) -> List[np.ndarray]:
         """使用Open3D渲染"""
         # 创建Open3D网格
         o3d_mesh = o3d.geometry.TriangleMesh()
@@ -1264,6 +1269,7 @@ class AGICamera:
         """
         if format not in ("obj", "gltf", "glb", "stl"):
             raise ValueError("不支持的模型格式")
+        trimesh = _geometry_library("trimesh")
         if trimesh is not None:
             tri_mesh = trimesh.Trimesh(
                 vertices=mesh.vertices,
@@ -1272,7 +1278,7 @@ class AGICamera:
                 vertex_colors=(mesh.colors * 255).astype(np.uint8)
             )
             tri_mesh.export(output_path, file_type=format)
-        elif o3d is not None:
+        elif (o3d := _geometry_library("open3d")) is not None:
             o3d_mesh = o3d.geometry.TriangleMesh()
             o3d_mesh.vertices = o3d.utility.Vector3dVector(mesh.vertices)
             o3d_mesh.triangles = o3d.utility.Vector3iVector(mesh.faces)

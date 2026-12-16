@@ -36,6 +36,7 @@ class ModelStatusDialog(QDialog):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(10)
         runtime = result["torch_version"]
+        enabled = result["models_enabled"]
         device = result["preferred_device"].upper()
         label = f"Torch {runtime}" if runtime else "Torch 不可用"
         mode = "低内存模式" if result["low_memory"] else "标准模式"
@@ -45,6 +46,17 @@ class ModelStatusDialog(QDialog):
         hint = QLabel(
             "文件检查只读取下方目录。实测使用合成图，耗时包含加载。缺少权重时仍可使用手绘选区、GrabCut 和基础调色。"
         )
+        if not enabled:
+            title.setText(f"AI 模型已停用    ·    {mode}")
+            hint.setText(
+                "当前仅核对本地文件。可使用规则调色、画面筛选和 GrabCut。"
+                "如需实测，请移除 --no-ai 和 AIP_NO_AI 后重启。"
+            )
+        if result["low_memory"]:
+            title.setText(
+                title.text()
+                + f"    ·    OpenCV {max(1, result['opencv_threads'])} 线程"
+            )
         hint.setWordWrap(True)
         root.addWidget(hint)
         path = QHBoxLayout()
@@ -105,7 +117,8 @@ class ModelStatusDialog(QDialog):
             "用红蓝两幅合成图与固定短语验证中英文检索和调色语义"
         )
         self.encoder_btn.setEnabled(
-            any(
+            enabled
+            and any(
                 row["key"] in ("clip", "minilm") and row["state"] == "verified"
                 for row in self.rows
             )
@@ -115,7 +128,10 @@ class ModelStatusDialog(QDialog):
         self.test_btn = QPushButton("实测相机模型")
         self.test_btn.setToolTip("只实测校验通过的相机权重，使用内置合成图，全程离线")
         self.test_btn.setEnabled(
-            any(row["key"] in FILES and row["state"] == "verified" for row in self.rows)
+            enabled
+            and any(
+                row["key"] in FILES and row["state"] == "verified" for row in self.rows
+            )
         )
         self.test_btn.setProperty("primary", True)
         self.test_btn.clicked.connect(self.accept)

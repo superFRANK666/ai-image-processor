@@ -212,3 +212,25 @@ def test_palette_is_repeatable_on_flat_and_multicolor_photos(db):
     rng = np.random.default_rng(219)
     photo = rng.integers(0, 256, (190, 100, 3), dtype=np.uint8)
     assert palette(photo, k=3) == palette(photo, k=3)
+
+
+def test_light_session_reimport_preserves_semantic_embedding(library, monkeypatch):
+    from src.ai import ImageFeatureExtractor
+
+    db = library
+    extractor = db.feature_extractor
+    extractor._model_init_attempted = True
+    extractor.model = extractor.image_model = Mock()
+    extractor.image_model.encode.return_value = np.arange(512, dtype=np.float32)
+    image = np.zeros((32, 48, 3), np.uint8)
+    key = db.add_image("海边.png", image)
+    db.update_image_metadata(key, {"name": "海边假日"})
+    before = db.get_all_images()[0]["embedding"].copy()
+    monkeypatch.setenv("AIP_NO_AI", "1")
+    db.feature_extractor = ImageFeatureExtractor()
+    assert db.add_image("海边.png", image, group="假期") == key
+    row = db.get_all_images()[0]
+    np.testing.assert_array_equal(row["embedding"], before)
+    assert row["metadata"]["feature_space"] == "clip"
+    assert row["metadata"]["name"] == "海边假日"
+    assert row["metadata"]["group"] == "假期"

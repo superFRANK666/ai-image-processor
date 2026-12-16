@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 from src.core.camera_probe import scene
+from src.core.runtime import configure_threads
 
 
 def measure(fn, runs):
@@ -37,6 +38,9 @@ def main():
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
+    if args.threads is not None and args.threads < 1:
+        parser.error("--threads must be positive")
+    configure_threads(args.threads)
 
     import torch
 
@@ -44,7 +48,6 @@ def main():
 
     if args.threads:
         torch.set_num_threads(args.threads)
-        cv2.setNumThreads(args.threads)
     image = scene()
     camera = AGICamera(use_gpu=args.device != "cpu")
     depth = camera.generator.depth_estimator
@@ -91,6 +94,8 @@ def main():
             {
                 "device": args.device,
                 "torch": torch.__version__,
+                "torch_threads": torch.get_num_threads(),
+                "opencv_threads": cv2.getNumThreads(),
                 "runs": args.runs,
                 "depth": depth_stats,
                 "sam": sam_stats,

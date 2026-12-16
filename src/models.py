@@ -39,6 +39,9 @@ def snapshot(repo):
 
 
 def show_status(names, as_json, probe_camera=False, probe_encoders=False):
+    from .core.runtime import configure_threads
+
+    configure_threads()
     # Model loaders can print progress messages. Keep stdout valid JSON.
     with redirect_stdout(sys.stderr):
         result = report(names, probe_camera=probe_camera, probe_encoders=probe_encoders)
@@ -52,7 +55,10 @@ def show_status(names, as_json, probe_camera=False, probe_encoders=False):
             if probe_camera or probe_encoders
             else "仅检测环境，未执行推理"
         )
-        print("首选设备", result["preferred_device"].upper(), "·", activity)
+        if result["models_enabled"]:
+            print("首选设备", result["preferred_device"].upper(), "·", activity)
+        else:
+            print("本次启动已停用 AI 模型，仅检查本地文件")
         for row in result["models"]:
             print(row["name"], "·", LABELS[row["state"]], "·", row["detail"])
             if row["missing_packages"]:

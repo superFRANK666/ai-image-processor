@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from ..core.runtime import models_enabled
 from .encoders import load_encoder, unit_vectors
 
 
@@ -206,12 +207,12 @@ class NLPColorParser:
         """
         self._encoder_lock = RLock()
         self._text_encoder = None
-        self._encoder_ready = False
+        self._encoder_ready = not models_enabled()
         self._style_cache = None
-        self.use_llm = use_llm
+        self.use_llm = use_llm and models_enabled()
         self.llm_analyzer = None
 
-        if use_llm:
+        if self.use_llm:
             self._init_llm_analyzer(llm_config or {})
 
     @property

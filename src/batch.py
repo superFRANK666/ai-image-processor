@@ -8,12 +8,11 @@ from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
-import cv2
-
 from .ai import ColorGradingParams
 from .core.batch import FORMATS, ExportOptions, export_images, gather_sources
 from .core.config import COLOR_PRESETS
 from .core.recipes import read_recipe
+from .core.runtime import configure_threads
 
 
 def main(argv=None):
@@ -50,7 +49,7 @@ def main(argv=None):
     try:
         if args.low_memory:
             os.environ["AIP_LOW_MEMORY"] = "1"
-            cv2.setNumThreads(1)
+        configure_threads()
         params = None
         if args.recipe:
             _, params = read_recipe(args.recipe)

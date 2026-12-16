@@ -43,7 +43,7 @@ from .style_sheet import get_dark_style
 
 # 导入配置 (使用相对导入)
 from ..core.config import UI_CONFIG, SUPPORTED_FORMATS, IMAGE_INDEX_DIR, APP_VERSION
-from ..core.runtime import low_memory
+from ..core.runtime import low_memory, models_enabled
 from ..core.history import EditStack, GradeStep
 from ..core.model_manager import ModelManager
 
@@ -161,6 +161,8 @@ class MainWindow(QMainWindow):
         from ..core.config_loader import load_llm_config
         from ..ai import NLPColorParser
 
+        if not models_enabled():
+            return NLPColorParser(use_llm=False)
         llm_config = load_llm_config()
 
         if llm_config.get("enabled", False):
@@ -458,6 +460,10 @@ class MainWindow(QMainWindow):
         # 图像信息标签
         self.image_info_label = QLabel("未加载图像")
         self.statusbar.addWidget(self.image_info_label)
+        if not models_enabled():
+            badge = QLabel("AI 模型已停用")
+            badge.setToolTip("本次使用规则调色、传统分割和画面筛选。常规启动即可恢复模型。")
+            self.statusbar.addPermanentWidget(badge)
 
         # 进度条
         self.progress_bar = QProgressBar()

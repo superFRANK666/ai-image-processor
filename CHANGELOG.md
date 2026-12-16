@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Add a model-free desktop mode that preserves existing semantic indexes and still supports traditional image processing.
+- Enforce serial OpenCV execution in low-memory mode on Apple GCD and report actual thread counts in diagnostics and benchmarks.
+- Defer optional 3D libraries until rendering or export. Explain decoder pixel limit failures without disabling Pillow's protections.
 - Filter the library by dominant colour, orientation and tone, optionally combined with names or text prompts.
 - Keep traditional and semantic vectors separate, use the same ranking in memory and on disk and avoid overwriting failed rebuilds.
 - Fix inaccurate unpadded multilingual queries on Apple MPS and verify retrieval with real CPU and GPU checks.

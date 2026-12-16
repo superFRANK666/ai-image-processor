@@ -47,15 +47,19 @@ def main():
         parser.error("Expected --scale between 1 and 18")
     if args.low_memory:
         os.environ["AIP_LOW_MEMORY"] = "1"
-        cv2.setNumThreads(1)
+    if args.device == "grabcut":
+        os.environ["AIP_NO_AI"] = "1"
+    from src.core.runtime import configure_threads
+
+    configure_threads()
     from src.ai.agi_camera import AGICamera
     from src.ai.cutout import CutoutOptions, save_cutout
 
     camera = AGICamera(use_gpu=args.device not in ("cpu", "grabcut"))
     segmenter = camera.segmenter
-    if args.device == "grabcut":
-        segmenter.predictor = None
-    elif segmenter.predictor is None or segmenter.device != args.device:
+    if args.device != "grabcut" and (
+        segmenter.predictor is None or segmenter.device != args.device
+    ):
         raise RuntimeError(f"Requested MobileSAM on {args.device} is unavailable")
     image, box = inputs(args.sample)
     scale = args.scale
@@ -79,6 +83,7 @@ def main():
         raise RuntimeError("Invalid selection")
     metrics = {
         "device": args.device,
+        "opencv_threads": cv2.getNumThreads(),
         "backend": segmenter.last_backend,
         "sample": args.sample,
         "shape": mask.shape,

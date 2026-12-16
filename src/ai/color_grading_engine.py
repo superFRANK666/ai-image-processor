@@ -7,7 +7,7 @@ from typing import Optional
 import cv2
 from pathlib import Path
 
-from ..core.runtime import low_memory
+from ..core.runtime import low_memory, models_enabled
 from .nlp_color_parser import ColorGradingParams
 from .tone import curve_lut
 
@@ -31,7 +31,7 @@ class ColorGradingEngine:
         self.use_gpu = use_gpu
         self.session = None
 
-        if model_path and model_path.exists():
+        if models_enabled() and model_path and model_path.exists():
             self._load_model()
 
     def _load_model(self):

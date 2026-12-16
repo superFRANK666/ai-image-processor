@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .thumbnails import load_thumbnail
 from .library_filters import LibraryFilterButton
+from ..core.runtime import models_enabled
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QGridLayout, QLineEdit, QMenu, QComboBox, QInputDialog
@@ -224,6 +225,9 @@ class ImageLibraryPanel(QWidget):
         # 重建索引按钮
         self.rebuild_btn = QPushButton("重建索引")
         self.rebuild_btn.setToolTip("重建所有图片的语义索引（用于改进搜索）")
+        if not models_enabled():
+            self.rebuild_btn.setEnabled(False)
+            self.rebuild_btn.setToolTip("本次启动已停用 AI 模型，请以常规模式重建索引")
         self.rebuild_btn.clicked.connect(self._on_rebuild_index)
         tools.addWidget(self.rebuild_btn)
 

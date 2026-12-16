@@ -86,12 +86,16 @@ def main() -> None:
     parser.add_argument("--check-deps", action="store_true", help="仅检查依赖并退出")
     parser.add_argument("--low-memory", action="store_true", help="限制调色缓冲、预览分辨率和历史记录")
     parser.add_argument("--cpu", action="store_true", help="禁用 GPU 推理")
+    parser.add_argument(
+        "--no-ai", action="store_true", help="本次启动不加载 AI 模型，使用本地规则与传统图像处理"
+    )
     args = parser.parse_args()
     if args.low_memory:
         os.environ["AIP_LOW_MEMORY"] = "1"
     if args.cpu:
         os.environ["AIP_DEVICE"] = "cpu"
-
+    if args.no_ai:
+        os.environ["AIP_NO_AI"] = "1"
 
     try:
         from src.core.config import APP_VERSION
@@ -112,10 +116,9 @@ def main() -> None:
     if not check_dependencies():
         sys.exit(1)
 
-    if args.low_memory:
-        import cv2
-        cv2.setNumThreads(1)
-        os.environ.setdefault("OMP_NUM_THREADS", "1")
+    from src.core.runtime import configure_threads
+
+    configure_threads()
 
     if args.debug:
         os.environ["QT_LOGGING_RULES"] = "*.debug=true"

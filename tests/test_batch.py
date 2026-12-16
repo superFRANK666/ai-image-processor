@@ -117,6 +117,26 @@ def test_bad_input_and_bad_output_are_isolated(tmp_path):
         list(export_images(paths, ExportOptions(broken)))
 
 
+def test_large_photos_respect_decoder_warnings_and_hard_limit(tmp_path, monkeypatch):
+    import warnings
+
+    small = photo(tmp_path / "普通.jpg", size=(10, 10))
+    large = photo(tmp_path / "大图.jpg", size=(40, 30))
+    oversized = photo(tmp_path / "超限.jpg", size=(60, 40))
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    options = ExportOptions(tmp_path / "输出", max_edge=15)
+    with pytest.warns(Image.DecompressionBombWarning):
+        allowed, rejected, last = export_images([large, oversized, small], options)
+    assert allowed.status == "saved" and allowed.size == (15, 11)
+    assert rejected.status == "failed" and "解码限制" in rejected.message
+    assert last.status == "saved" and last.size == (10, 10)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        rejected, last = export_images([large, small], options)
+    assert rejected.status == "failed" and last.status == "saved"
+    assert Image.MAX_IMAGE_PIXELS == 1000
+
+
 def test_mixed_drop_keeps_valid_photos_and_reports_unsupported_paths(tmp_path):
     other = tmp_path / "text.txt"
     other.write_text("hello")

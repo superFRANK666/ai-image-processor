@@ -9,8 +9,31 @@ def low_memory():
     return os.environ.get("AIP_LOW_MEMORY", "").lower() in ("1", "true", "yes")
 
 
+def models_enabled():
+    return os.environ.get("AIP_NO_AI", "").lower() not in ("1", "true", "yes")
+
+
+def configure_threads(limit=None):
+    """Apply process-wide limits at startup, before any background work."""
+    if limit is None:
+        if not low_memory():
+            return
+        limit = 1
+    if limit < 1:
+        raise ValueError("线程数必须大于零")
+    # Apple's GCD implementation may ignore a positive limit of one.
+    # Zero explicitly disables OpenCV parallel regions across backends.
+    cv2.setNumThreads(0 if limit == 1 else limit)
+    os.environ.setdefault("OMP_NUM_THREADS", str(limit))
+
+
 def torch_device(torch, use_gpu=True):
-    if not use_gpu or torch is None or os.environ.get("AIP_DEVICE") == "cpu":
+    if (
+        not use_gpu
+        or torch is None
+        or os.environ.get("AIP_DEVICE") == "cpu"
+        or not models_enabled()
+    ):
         return "cpu"
     if torch.cuda.is_available():
         return "cuda"

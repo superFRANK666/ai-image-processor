@@ -4,6 +4,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QColorDialog, QMenu, QToolButton
 
 from ..ai.library_filters import SHAPES, TONES, LibraryQuery
+from ..core.runtime import models_enabled
 
 
 class LibraryFilterButton(QToolButton):
@@ -19,7 +20,9 @@ class LibraryFilterButton(QToolButton):
         menu.aboutToShow.connect(self._populate)
         self.setMenu(menu)
         field.setClearButtonEnabled(True)
-        field.setPlaceholderText("名称、场景或 #色值")
+        field.setPlaceholderText(
+            "名称、场景或 #色值" if models_enabled() else "名称、路径或 #色值"
+        )
         field.textChanged.connect(self._refresh)
         field.textEdited.connect(self._on_edit)
         self._refresh()

@@ -32,6 +32,10 @@ def open_still(path):
     with open(path, "rb") as stream:
         try:
             source = Image.open(stream)
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+            # Respect Pillow's limit, including installations that promote
+            # warnings to errors. Never disable it for concurrent readers.
+            raise ValueError("图片像素数超过当前解码限制，请先核实来源并缩小原图") from exc
         except UnidentifiedImageError as exc:
             raise ValueError("图片损坏或无法识别") from exc
         with source:
