@@ -98,6 +98,7 @@ class MainWindow(QMainWindow):
         self._saved_image = None
         self._pending_grade = None
         self._closing = False
+        self._batch_dialog = None
         self.setAcceptDrops(True)
         self._current_params = None  # 当前调色参数
 
@@ -325,6 +326,13 @@ class MainWindow(QMainWindow):
         save_as_action.triggered.connect(self.save_image_as)
         file_menu.addAction(save_as_action)
 
+        self.batch_action = QAction("批量导出…", self)
+        self.batch_action.setIconText("批量导出")
+        self.batch_action.setToolTip("将一组照片按配方导出为副本")
+        self.batch_action.setShortcut("Ctrl+Shift+E")
+        self.batch_action.triggered.connect(lambda: self.batch_export())
+        file_menu.addAction(self.batch_action)
+
         file_menu.addSeparator()
 
         exit_action = QAction("退出(&X)", self)
@@ -401,6 +409,7 @@ class MainWindow(QMainWindow):
         save_btn.setToolTip("保存图像 (Ctrl+S)")
         save_btn.triggered.connect(self.save_image)
         toolbar.addAction(save_btn)
+        toolbar.addAction(self.batch_action)
 
         toolbar.addSeparator()
 
@@ -493,15 +502,33 @@ class MainWindow(QMainWindow):
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls()
-        if (
-            len(urls) == 1
-            and Path(urls[0].toLocalFile()).suffix.lower() in SUPPORTED_FORMATS
-        ):
+        if urls and all(u.isLocalFile() for u in urls):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        self.load_image(event.mimeData().urls()[0].toLocalFile())
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        if not paths:
+            return
         event.acceptProposedAction()
+        if len(paths) == 1 and Path(paths[0]).suffix.lower() in SUPPORTED_FORMATS:
+            self.load_image(paths[0])
+        else:
+            self.batch_export(paths)
+
+    def batch_export(self, paths=()):
+        from .batch_dialog import BatchDialog
+
+        if not self._idle() or self._batch_dialog is not None:
+            return
+        if self.color_panel._debounce_timer.isActive():
+            self.statusbar.showMessage("正在更新调色预览，请完成后重试", 2500)
+            return
+        dialog = self._batch_dialog = BatchDialog(self, paths)
+        try:
+            dialog.exec()
+        finally:
+            self._batch_dialog = None
+            dialog.deleteLater()
 
     def _may_discard(self):
         if not self.isWindowModified() and not self.color_panel._debounce_timer.isActive():
@@ -547,6 +574,7 @@ class MainWindow(QMainWindow):
         self.color_panel.setEnabled(True)
         self._current_params = params
         self.image_viewer.set_image(image)
+        self.color_panel.tone.set_image(image, original=image is self.original_image)
         self.agi_panel.set_image(image)
         if params is None:
             self.color_panel.reset_params()
@@ -601,6 +629,7 @@ class MainWindow(QMainWindow):
 
     def _update_actions(self):
         idle = self.thread is None
+        self.batch_action.setEnabled(idle)
         for action in getattr(self, "image_actions", []):
             action.setEnabled(idle and self.current_image is not None)
         self.undo_action.setEnabled(idle and bool(self._history_stack))
@@ -698,6 +727,11 @@ class MainWindow(QMainWindow):
             params, self._pending_grade = self._pending_grade, None
             self.apply_color_grading(params)
         elif worker.error:
+            if worker.kind == "调色":
+                if self._current_params is None:
+                    self.color_panel.reset_params()
+                else:
+                    self.color_panel.set_params(self._current_params)
             if worker.kind == "分割物体":
                 self._on_segment_error(worker.error)
             else:
@@ -717,7 +751,9 @@ class MainWindow(QMainWindow):
         original = self.original_image
 
         def process():
-            params = resolve()
+            from ..core.recipes import validate_params
+
+            params = validate_params(resolve().to_dict())
             return self._model("color_engine").apply_grading(original, params), params
 
         def done(result):
@@ -1046,6 +1082,7 @@ class MainWindow(QMainWindow):
             <p><b>核心功能:</b></p>
             <ul>
                 <li>一句话调色 - 自然语言智能调色</li>
+                <li>曲线与配方 - 保存效果，批量导出照片副本</li>
                 <li>图像特征检索 - 相似风格匹配</li>
                 <li>AGI相机 - 3D演示动画生成</li>
             </ul>
@@ -1054,6 +1091,10 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event):
+        if self._batch_dialog is not None:
+            self._batch_dialog.reject()
+            event.ignore()
+            return
         if not self._closing and not self._may_discard():
             event.ignore()
             return

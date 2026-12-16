@@ -37,6 +37,12 @@ def db(tmp_path, monkeypatch):
 
 @pytest.fixture
 def editor(app, tmp_path, monkeypatch, db):
+    from src.ui import recipe_bar
+    from src.core.recipes import RecipeStore
+
+    monkeypatch.setattr(
+        recipe_bar, "RecipeStore", lambda _: RecipeStore(tmp_path / "recipes")
+    )
     monkeypatch.setattr(MainWindow, "_create_image_db", lambda self: db)
     window = MainWindow()
     window.show()
@@ -290,3 +296,213 @@ def test_dialog_search_ignores_stale_results(app, editor, db, monkeypatch, picke
     assert [row[0]["id"] for row in accepted] == ["second"]
     dialog.reject()
     dialog.deleteLater()
+
+
+def test_curve_keyboard_auto_and_history(app, editor):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    ramp = np.tile(np.arange(40, 220, dtype=np.uint8)[None, :, None], (60, 1, 3))
+    editor._opened(ramp, "ramp.png")
+    panel = editor.color_panel
+    graph = panel.tone.graph
+    assert panel.tone.auto_button.isEnabled()
+    QTest.mouseClick(graph, Qt.LeftButton, pos=graph._location(80, 125).toPoint())
+    assert len(graph.curve()) == 3
+    x, y = graph.curve()[1]
+    QTest.keyClick(graph, Qt.Key_Up)
+    assert graph.curve()[1] == (x, y + 1)
+    until(app, lambda: editor._current_params and editor.thread is None)
+    assert editor._current_params.tone_curve == graph.curve()
+    original_curve = graph.curve()
+    QTest.keyClick(graph, Qt.Key_Delete)
+    until(app, lambda: editor._current_params.tone_curve is None)
+    editor.undo()
+    assert graph.curve() == original_curve
+    editor.redo()
+    assert graph.curve() is None
+    panel.tone.auto_button.click()
+    until(app, lambda: editor._current_params.tone_curve)
+    assert np.ptp(editor.current_image) > np.ptp(ramp)
+    panel.tone.mode.setCurrentIndex(1)
+    editor.grab()
+    editor.reset_image()
+    assert graph.curve() is None and graph.show_rgb
+
+
+def test_recipe_controls_preserve_curve_and_precision(
+    app, editor, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QFileDialog, QInputDialog
+    from src.core.recipes import RecipeStore, read_recipe
+
+    bar = editor.color_panel.recipes
+    bar.store = RecipeStore(tmp_path / "private")
+    grade = ColorGradingParams(
+        exposure=0.125,
+        temperature=-14.3,
+        split_tone_shadows=[30, 28, 1],
+        tone_curve=[(0, 4), (64, 81), (255, 220)],
+    )
+    editor.apply_color_grading(grade)
+    until(app, lambda: editor.thread is None)
+    assert editor.color_panel.get_params() == grade
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("秋天", True))
+    bar._save()
+    assert bar.store.load() == {"秋天": grade}
+    exported = tmp_path / "recipe.json"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(exported), ""))
+    bar._export()
+    assert read_recipe(exported) == ("recipe", grade)
+    editor.reset_image()
+    bar._apply(bar.combo.findText("我的 · 秋天"))
+    until(app, lambda: editor.thread is None)
+    assert editor._current_params == grade
+    editor.color_panel._copy_params()
+    editor.reset_image()
+    editor.color_panel._paste_params()
+    until(app, lambda: editor.thread is None)
+    assert editor._current_params == grade
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(exported), ""))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("新配方", True))
+    bar._import()
+    until(app, lambda: editor.thread is None)
+    assert bar.store.load()["新配方"] == grade
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *a: ("新配方", True))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    bar._delete()
+    assert bar.store.load() == {"秋天": grade}
+
+
+@pytest.fixture
+def export_dialog(app, editor):
+    from src.ui.batch_dialog import BatchDialog
+
+    editor.apply_color_grading(ColorGradingParams(exposure=1))
+    until(app, lambda: editor.thread is None)
+    dialog = BatchDialog(editor)
+    dialog.show()
+    yield dialog
+    dialog.reject()
+    until(app, lambda: dialog.worker is None and not dialog.isVisible())
+    dialog.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_gui_export_retry_preserves_original_and_history(
+    app, editor, tmp_path, export_dialog
+):
+    from pathlib import Path
+
+    dialog = export_dialog
+    src = Path(editor.current_file_path)
+    before = src.read_bytes()
+    broken = tmp_path / "坏图.png"
+    broken.write_bytes(b"corrupt")
+    dialog.add_inputs([src, src, broken])
+    until(app, lambda: dialog.proof.frame is not None)
+    assert dialog.queue.rowCount() == 2
+    assert dialog.grade.currentData() == editor._current_params
+    dialog.resize(760, 510)
+    dialog.format.setCurrentIndex(dialog.format.findData("png"))
+    assert not dialog.quality.isEnabled()
+    dialog.grab()
+    dialog.start_btn.click()
+    until(app, lambda: not dialog._busy)
+    target = dialog.queue.results[src].target
+    assert dialog.queue.results[broken].status == "failed"
+    np.testing.assert_array_equal(image_io.imread(target), editor.current_image)
+    assert src.read_bytes() == before and editor.isWindowModified()
+    assert dialog.retry_btn.isVisible()
+    broken.write_bytes(before)
+    dialog.retry_btn.click()
+    until(app, lambda: not dialog._busy)
+    assert not dialog.queue.unfinished() and not dialog.retry_btn.isVisible()
+    assert len(list(target.parent.iterdir())) == 2
+    assert len(editor._history_stack) == 1 and editor.current_file_path == str(src)
+
+
+@pytest.mark.parametrize("close", [False, True])
+def test_export_cancel_and_dialog_close(
+    app, editor, export_dialog, tmp_path, monkeypatch, close
+):
+    from pathlib import Path
+    from src.core import batch
+
+    dialog = export_dialog
+    entered, release = threading.Event(), threading.Event()
+    real_read = batch._read
+
+    def wait_for_read(*args):
+        entered.set()
+        release.wait(3)
+        return real_read(*args)
+
+    src = Path(editor.current_file_path)
+    dialog._replace([src])
+    dialog._timer.stop()
+    monkeypatch.setattr(batch, "_read", wait_for_read)
+    dialog.start_btn.click()
+    until(app, entered.is_set)
+    if close:
+        assert not dialog.close()
+    else:
+        dialog.stop_btn.click()
+    assert dialog.isVisible()
+    release.set()
+    until(app, lambda: dialog.worker is None)
+    assert dialog.isVisible() != close
+    assert dialog.queue.unfinished() == [src]
+    assert not list((tmp_path / "导出").iterdir())
+
+
+def test_queued_export_waits_for_preview_and_ignores_old_settings(
+    app, editor, export_dialog, monkeypatch
+):
+    from pathlib import Path
+    from src.ui import batch_queue
+
+    dialog = export_dialog
+    entered, release = threading.Event(), threading.Event()
+    real_preview = batch_queue.preview
+    requests = []
+
+    def wait_for_preview(path, options, limit):
+        requests.append(options.format)
+        entered.set()
+        release.wait(3)
+        return real_preview(path, options, limit)
+
+    monkeypatch.setattr(batch_queue, "preview", wait_for_preview)
+    src = Path(editor.current_file_path)
+    dialog._replace([src])
+    until(app, entered.is_set)
+    for _ in range(3):
+        dialog.format.setCurrentIndex(2)
+        dialog.format.setCurrentIndex(1)
+    dialog.start_btn.click()
+    assert dialog._busy and dialog.worker.kind == "preview"
+    release.set()
+    until(app, lambda: not dialog._busy)
+    assert dialog.queue.results[src].target.suffix == ".png"
+    until(app, lambda: dialog.proof.frame is not None)
+    assert requests == ["jpg", "png"]
+
+
+def test_multi_drop_and_shortcut_do_not_replace_dirty_edits(app, editor, monkeypatch):
+    from PySide6.QtCore import QUrl
+
+    action = Mock()
+    monkeypatch.setattr(editor, "batch_export", action)
+    editor.setWindowModified(True)
+    paths = [editor.current_file_path, editor.current_file_path + ".jpg"]
+    event = Mock()
+    event.mimeData.return_value.urls.return_value = [
+        QUrl.fromLocalFile(p) for p in paths
+    ]
+    editor.dropEvent(event)
+    action.assert_called_once_with(paths)
+    action.reset_mock()
+    editor.batch_action.trigger()
+    action.assert_called_once_with()
+    assert editor.isWindowModified()

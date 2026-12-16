@@ -5,19 +5,21 @@
 
 AI Image Processor is a desktop application for local AI-powered image workflows, including:
 - Natural-language color grading
+- Interactive tone curves, portable recipes and batch export
 - Image library indexing and semantic retrieval
 - Single-image and object-focused 3D generation
 
 The project is designed for local/offline usage after model download, with a PySide6 GUI and modular AI backends.
 
-[第二轮性能实测、设备选择与复测命令](docs/PERFORMANCE.md) · [第一轮桌面编辑器审查](docs/EDITOR_REVIEW.md)
+[曲线、配方库与批量导出](docs/BATCH_EXPORT.md) · [第二轮性能实测、设备选择与复测命令](docs/PERFORMANCE.md) · [第一轮桌面编辑器审查](docs/EDITOR_REVIEW.md)
 
 ## Key Features
 
 - Drag-and-drop opening, fit-to-window preview and a draggable comparison divider
 - Bounded undo and redo history, plus validated JSON grading settings shared through the clipboard
 - Cancellable batch import and index rebuild, with background thumbnail decoding
-
+- Luminance and RGB histograms, editable curves and per-photo automatic levels
+- Local grading recipes, JSON exchange, and non-overwriting JPEG / PNG / WebP export
 - Natural language color grading with rule-based parsing and optional local LLM analysis
 - Local image library management with semantic + visual feature search
 - 3D mesh and animation generation from images (depth + segmentation workflow)
@@ -115,6 +117,13 @@ Helper launchers:
 
 Use `python main.py --low-memory` to reduce working memory and animation resolution. Add `--cpu` to disable accelerator inference. See [measurements and limitations](docs/PERFORMANCE.md).
 
+For batch export, drag a folder into the editor or use the toolbar's **批量导出** action. The headless command also accepts JSON recipes exported from the editor. It writes new copies and never overwrites existing files.
+
+```bash
+python -m src.batch ./photos -o ./exports --auto --max-edge 2048 --format webp --dry-run
+python -m src.batch ./photos -o ./exports --auto --max-edge 2048 --format webp
+```
+
 Useful flags:
 ```bash
 python main.py --check-deps
@@ -132,10 +141,9 @@ If `llm_config.json` is absent or disabled, the app falls back to non-LLM parsin
 
 ## Testing and Validation
 
-This repository currently has no formal automated test suite.
-
-Recommended validation commands:
+The desktop test workflow runs on Ubuntu, macOS and Windows. Use these checks locally.
 ```bash
+python -m pytest -q -W error::RuntimeWarning
 python -m compileall -q main.py src scripts
 python main.py --check-deps
 ```

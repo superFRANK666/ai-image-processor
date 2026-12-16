@@ -3,6 +3,8 @@
 深色主题样式
 """
 
+from pathlib import Path
+
 
 def get_dark_style() -> str:
     """获取深色主题样式"""
@@ -161,6 +163,12 @@ def get_dark_style() -> str:
         background-color: #1a86d9;
     }
 
+    QPushButton[primary="true"]:disabled {
+        background-color: #263e52;
+        border-color: #365267;
+        color: #99afc1;
+    }
+
     /* 输入框 */
     QLineEdit {
         background-color: #3c3c3c;
@@ -230,16 +238,16 @@ def get_dark_style() -> str:
         background: transparent;
     }
 
-    QComboBox::down-arrow {
-        width: 0;
-        height: 0;
-        border-left: 5px solid transparent;
-        border-right: 5px solid transparent;
-        border-top: 6px solid #e0e0e0;
+    QComboBox::down-arrow, QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+        image: url("@icons/down.svg");
+        width: 12px;
+        height: 8px;
     }
 
-    QComboBox::down-arrow:hover {
-        border-top-color: #ffffff;
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+        image: url("@icons/up.svg");
+        width: 12px;
+        height: 8px;
     }
 
     QComboBox QAbstractItemView {
@@ -439,7 +447,7 @@ def get_dark_style() -> str:
         color: #e0e0e0;
         padding: 5px;
     }
-    """
+    """.replace("@icons", (Path(__file__).resolve().parent / "icons").as_posix())
 
 
 def get_light_style() -> str:

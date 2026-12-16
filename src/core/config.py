@@ -45,6 +45,10 @@ COLOR_PRESETS = {
     "电影感": {"contrast": 1.2, "saturation": 0.9, "shadows": -10, "highlights": -5},
     "日系": {"exposure": 0.1, "contrast": 0.9, "saturation": 0.85, "temperature": 5},
     "黑金": {"saturation": 0.7, "split_tone_shadows": [30, 20, 10], "split_tone_highlights": [255, 215, 0]},
+    "清新": {"exposure": 0.1, "saturation": 0.9, "vibrance": 15, "clarity": 10},
+    "梦幻": {"contrast": 0.85, "saturation": 0.9, "fade": 0.2, "clarity": -20},
+    "赛博朋克": {"contrast": 1.4, "saturation": 1.3, "vibrance": 30},
+    "黑白": {"saturation": 0, "tone_curve": [(0, 0), (64, 50), (192, 205), (255, 255)]},
 }
 
 

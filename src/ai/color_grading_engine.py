@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ..core.runtime import low_memory
 from .nlp_color_parser import ColorGradingParams
+from .tone import curve_lut
 
 
 class ColorGradingEngine:
@@ -46,13 +47,14 @@ class ColorGradingEngine:
             print(f"模型加载失败: {e}")
             self.session = None
 
-    def apply_grading(self, image: np.ndarray, params: ColorGradingParams) -> np.ndarray:
+    def apply_grading(self, image: np.ndarray, params: ColorGradingParams, *, cancelled=None) -> np.ndarray:
         """
         应用调色参数到图像
 
         Args:
             image: 输入图像 (BGR格式, uint8)
             params: 调色参数
+            cancelled: 可选的取消检查，在每个分块开始前调用
 
         Returns:
             调色后的图像
@@ -60,15 +62,25 @@ class ColorGradingEngine:
         h, w = image.shape[:2]
         if not h or not w or image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
             raise ValueError("需要非空的 8 位 BGR 图像")
+        def check_cancelled():
+            if cancelled is not None and cancelled():
+                raise InterruptedError()
+
+        check_cancelled()
+        # One generator per render keeps grain stable across slider changes
+        # and avoids restarting the noise pattern on each strip.
+        rng = np.random.default_rng(57) if params.grain > 0 else None
+        lut = curve_lut(params.tone_curve) if params.tone_curve is not None else None
         rows = max(1, self.tile_pixels // w)
         if rows >= h:
-            return self._finish(self._basic(image, params), params, 0, h, None)
+            return self._finish(self._basic(image, params), params, 0, h, None, rng, lut)
 
         # GaussianBlur(sigma=10, uint8) uses a radius of 30. Keep a halo
         # on both sides so interior strip boundaries never act as edges.
         def strips():
             halo = 32 if params.clarity else 0
             for y in range(0, h, rows):
+                check_cancelled()
                 start = max(0, y - halo)
                 block = self._basic(image[start:y + rows + halo], params)
                 yield y, block[y - start:y - start + rows]
@@ -86,7 +98,7 @@ class ColorGradingEngine:
 
         output = np.empty_like(image)
         for y, block in strips():
-            output[y:y + rows] = self._finish(block, params, y, h, light)
+            output[y:y + rows] = self._finish(block, params, y, h, light, rng, lut)
         return output
 
     def _basic(self, image, params):
@@ -121,7 +133,7 @@ class ColorGradingEngine:
 
         return img
 
-    def _finish(self, img, params, y, height, light):
+    def _finish(self, img, params, y, height, light, rng, lut):
         if params.dehaze:
             img = self._dehaze(img, params.dehaze, light)
 
@@ -139,16 +151,12 @@ class ColorGradingEngine:
             img = self._apply_vignette(img, params.vignette, y, height)
 
         # 13. 颗粒
-        if params.grain > 0:
-            img = self._apply_grain(img, params.grain)
-
-        # 14. 自定义曲线
-        if params.tone_curve:
-            img = self._apply_tone_curve(img, params.tone_curve)
+        if rng is not None:
+            img = self._apply_grain(img, params.grain, rng)
 
         # 裁剪并转换回uint8
         img = np.clip(img * 255, 0, 255).astype(np.uint8)
-        return img
+        return cv2.LUT(img, lut) if lut is not None else img
 
     def _adjust_exposure(self, img: np.ndarray, exposure: float) -> np.ndarray:
         """曝光调整"""
@@ -343,39 +351,15 @@ class ColorGradingEngine:
         distance_sq *= (strength / 100.0) / max(float(np.float32((height - 1) / 2) ** 2 + x[0] ** 2), 1.0)
         return img * (1 - distance_sq[:, :, None])
 
-    def _apply_grain(self, img: np.ndarray, amount: float) -> np.ndarray:
+    def _apply_grain(self, img: np.ndarray, amount: float, rng) -> np.ndarray:
         """颗粒效果"""
         if amount <= 0:
             return img
 
-        noise = np.random.default_rng().standard_normal(img.shape, dtype=np.float32)
+        noise = rng.standard_normal(img.shape, dtype=np.float32)
         noise *= amount / 1000
         result = img + noise
         return np.clip(result, 0, 1)
-
-    def _apply_tone_curve(self, img: np.ndarray, curve_points: list) -> np.ndarray:
-        """应用自定义曲线"""
-        if not curve_points or len(curve_points) < 2:
-            return img
-
-        # 创建查找表
-        lut = np.zeros(256, dtype=np.uint8)
-        points = sorted(curve_points, key=lambda x: x[0])
-
-        for i in range(256):
-            # 找到i所在的区间
-            for j in range(len(points) - 1):
-                if points[j][0] <= i <= points[j + 1][0]:
-                    # 线性插值
-                    t = (i - points[j][0]) / (points[j + 1][0] - points[j][0])
-                    lut[i] = int(points[j][1] + t * (points[j + 1][1] - points[j][1]))
-                    break
-            else:
-                lut[i] = i
-
-        img_uint8 = np.clip(img * 255, 0, 255).astype(np.uint8)
-        result = cv2.LUT(img_uint8, lut)
-        return result.astype(np.float32) / 255.0
 
     def extract_color_params(self, image: np.ndarray) -> ColorGradingParams:
         """

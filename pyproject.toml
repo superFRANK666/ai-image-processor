@@ -64,6 +64,7 @@ dev = [
 
 [project.scripts]
 ai-image-processor = "main:main"
+ai-image-batch = "src.batch:main"
 
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
@@ -75,6 +76,9 @@ py-modules = ["main"]
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["src", "src.*"]
+
+[tool.setuptools.package-data]
+"src.ui" = ["icons/*.svg"]
 
 [tool.black]
 line-length = 100

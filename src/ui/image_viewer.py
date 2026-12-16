@@ -29,7 +29,7 @@ class ImageLabel(QLabel):
     def __init__(self):
         super().__init__()
         self.setAlignment(Qt.AlignCenter)
-        self.setText("拖放一张图片到这里，或点击工具栏中的「打开」")
+        self.setText("拖入一张照片开始编辑\n拖入多张照片或文件夹进行批量导出")
         self.setStyleSheet("background: #191b20; color: #b1b8c5; font-size: 14px;")
         self._image = None
         self._original = None
