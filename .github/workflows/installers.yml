@@ -1,5 +1,11 @@
 name: Desktop installers
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      intel_update:
+        description: Attach a tested Intel PKG to the existing release only
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -7,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.intel_update && '["macos-15-intel"]' || '["ubuntu-22.04","windows-latest","macos-latest","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     env:
@@ -41,12 +47,17 @@ jobs:
       - name: Install PKG and run the application bundle
         if: runner.os == 'macOS'
         run: |
-          file="dist/AI-Image-Processor-$VERSION-macOS-arm64.pkg"
+          arch=$(uname -m)
+          [[ "$arch" == "${{ runner.arch == 'X64' && 'x86_64' || 'arm64' }}" ]]
+          file="dist/AI-Image-Processor-$VERSION-macOS-$arch.pkg"
           pkgbuild --root build/desktop/root --install-location / --identifier io.github.superfrank666.ai-image-processor --version "$VERSION" "$file"
           sudo installer -pkg "$file" -target /
           cd "$RUNNER_TEMP"
           export AIP_HOME="$RUNNER_TEMP/test-home"
-          "/Applications/AI Image Processor.app/Contents/MacOS/AIImageProcessor" --self-test | tee check.log
+          app="/Applications/AI Image Processor.app/Contents"
+          "$app/Resources/runtime/bin/python3" -I -c "import platform; assert platform.machine() == '$arch'"
+          "$app/MacOS/AIImageProcessor" --self-test | tee check.log
+          shasum -a 256 "$GITHUB_WORKSPACE/$file"
           grep -F '"desktop": "passed"' check.log
       - name: Install EXE and launch through the Start menu shortcut
         if: runner.os == 'Windows'
@@ -68,12 +79,39 @@ jobs:
           if ($test.ExitCode -ne 0 -or $log -notmatch '"desktop": "passed"') { throw 'Installed app failed' }
       - uses: actions/upload-artifact@v4
         with:
-          name: installer-${{ runner.os }}
+          name: installer-${{ runner.os }}-${{ runner.arch }}
           path: dist/*
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+  attach-intel:
+    if: inputs.intel_update && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-macOS-X64
+          path: dist
+      - name: Attach Intel package without overwriting any existing asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          file=$(ls *-macOS-x86_64.pkg)
+          version=${file#AI-Image-Processor-}
+          version=${version%-macOS-x86_64.pkg}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          id=$(gh api "$repo/releases/tags/v$version" --jq .id)
+          digest=$(sha256sum "$file" | cut -d' ' -f1)
+          remote=$(gh api "https://uploads.github.com/$repo/releases/$id/assets?name=$file" -H 'Content-Type: application/octet-stream' --input "$file" --jq .digest)
+          test "$remote" = "sha256:$digest"
+          echo "$digest  $file"
   draft:
+    if: '!inputs.intel_update'
     needs: package
     runs-on: ubuntu-latest
     permissions:

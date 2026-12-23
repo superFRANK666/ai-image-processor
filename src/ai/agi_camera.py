@@ -128,6 +128,11 @@ class ObjectSegmenter:
         model_path = MODELS_DIR / "mobile-sam" / "mobile_sam.pt"
         if model_path.exists():
             try:
+                # Only deserialize the pinned checkpoint in standalone installations.
+                if (Path(__file__).resolve().parents[2] / "launch.py").is_file():
+                    from ..utils.model_download import FILES, matches
+                    if not matches(model_path, *FILES["mobile-sam"][1]["mobile_sam.pt"]):
+                        raise ValueError("MobileSAM 权重校验失败，请重新安装标准模型")
                 print(f"加载MobileSAM模型: {model_path}")
                 sam = sam_model_registry["vit_t"](checkpoint=str(model_path))
                 try:
