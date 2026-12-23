@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AI Image Processor
+Name[zh_CN]=AI 全模态影像处理
+Exec=/usr/bin/ai-image-processor
+Icon=image-x-generic
+Categories=Graphics;Photography;
+Terminal=false

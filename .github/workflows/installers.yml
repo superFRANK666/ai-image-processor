@@ -1,0 +1,102 @@
+name: Desktop installers
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      HF_HUB_OFFLINE: "1"
+      PYTHONUTF8: "1"
+      OMP_NUM_THREADS: "2"
+      UV_HTTP_TIMEOUT: "240"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Assemble private runtime and verified camera models
+        shell: bash
+        run: |
+          python -m pip install uv==0.9.18
+          echo "VERSION=$(python -c 'from src.core.config import APP_VERSION; print(APP_VERSION)')" >> "$GITHUB_ENV"
+          mkdir dist
+          python packaging/desktop/build.py
+      - name: Install DEB and run the desktop under X11
+        if: runner.os == 'Linux'
+        run: |
+          file="dist/AI-Image-Processor-$VERSION-Linux-amd64.deb"
+          dpkg-deb --root-owner-group -Zxz -z2 --build build/desktop/root "$file"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends "./$file" xvfb xauth
+          cd "$RUNNER_TEMP"
+          export AIP_HOME="$RUNNER_TEMP/test-home"
+          xvfb-run -a /usr/bin/ai-image-processor --self-test | tee check.log
+          grep -F '"desktop": "passed"' check.log
+      - name: Install PKG and run the application bundle
+        if: runner.os == 'macOS'
+        run: |
+          file="dist/AI-Image-Processor-$VERSION-macOS-arm64.pkg"
+          pkgbuild --root build/desktop/root --install-location / --identifier io.github.superfrank666.ai-image-processor --version "$VERSION" "$file"
+          sudo installer -pkg "$file" -target /
+          cd "$RUNNER_TEMP"
+          export AIP_HOME="$RUNNER_TEMP/test-home"
+          "/Applications/AI Image Processor.app/Contents/MacOS/AIImageProcessor" --self-test | tee check.log
+          grep -F '"desktop": "passed"' check.log
+      - name: Install EXE and launch through the Start menu shortcut
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$env:VERSION" packaging\desktop\setup.iss
+          if ($LASTEXITCODE) { throw 'Installer compilation failed' }
+          $setup = (Get-ChildItem dist\*.exe).FullName
+          $install = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($install.ExitCode) { throw "Installer failed $($install.ExitCode)" }
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'AI Image Processor.lnk'
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+          $env:AIP_HOME = Join-Path $env:RUNNER_TEMP 'test-home'
+          Set-Location $env:RUNNER_TEMP
+          $test = Start-Process $shortcut.TargetPath -ArgumentList ($shortcut.Arguments + ' --self-test') -PassThru
+          if (!$test.WaitForExit(240000)) { $test.Kill(); Write-Warning 'Timeout' }
+          $log = Get-Content "$env:AIP_HOME\desktop.log" -Raw
+          Write-Output $log
+          if ($test.ExitCode -ne 0 -or $log -notmatch '"desktop": "passed"') { throw 'Installed app failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+  draft:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+      - name: Stage the tested files in a draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          ls -lh
+          version=$(ls *.deb | sed -E 's/^AI-Image-Processor-([0-9.]+)-Linux-amd64.deb$/\1/')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha256sum *.deb *.exe *.pkg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          repo="repos/$GITHUB_REPOSITORY"
+          id=$(gh api "$repo/releases" -f tag_name="v$version" -f name="AI Image Processor v$version" -f target_commitish="$GITHUB_SHA" -F draft=true --jq .id)
+          echo "Draft $id"
+          for file in *.deb *.exe *.pkg SHA256SUMS.txt; do
+            gh api "https://uploads.github.com/$repo/releases/$id/assets?name=$file" -H 'Content-Type: application/octet-stream' --input "$file" --jq '[.name,.size,.digest]'
+          done

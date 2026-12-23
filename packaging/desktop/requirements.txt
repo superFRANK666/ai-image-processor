@@ -1,0 +1,25 @@
+PySide6-Essentials==6.9.3
+numpy==2.2.6
+opencv-python-headless==4.12.0.88
+Pillow>=11,<13
+scikit-image==0.25.2
+onnxruntime==1.22.1
+torch==2.8.0 ; sys_platform == 'darwin'
+torchvision==0.23.0 ; sys_platform == 'darwin'
+torch @ https://download.pytorch.org/whl/cpu/torch-2.8.0%2Bcpu-cp311-cp311-win_amd64.whl ; sys_platform == 'win32'
+torchvision @ https://download.pytorch.org/whl/cpu/torchvision-0.23.0%2Bcpu-cp311-cp311-win_amd64.whl ; sys_platform == 'win32'
+torch @ https://download.pytorch.org/whl/cpu/torch-2.8.0%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl ; sys_platform == 'linux'
+torchvision @ https://download.pytorch.org/whl/cpu/torchvision-0.23.0%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl ; sys_platform == 'linux'
+transformers==4.57.3
+sentence-transformers==5.1.2
+timm==1.0.22
+chromadb==1.0.21
+trimesh>=4,<5
+accelerate>=1,<2
+pyyaml
+psutil
+loguru
+tqdm
+requests
+imageio
+imageio-ffmpeg

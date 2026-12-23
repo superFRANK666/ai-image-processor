@@ -1566,7 +1566,7 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
-def main():
+def main(*, on_ready=None):
     """主函数"""
     app = QApplication(sys.argv)
     app.setApplicationName("AI全模态影像处理")
@@ -1576,6 +1576,8 @@ def main():
     window = MainWindow()
     window.bind_preferences(QSettings("AI Image Processor", "Desktop"))
     window.showMaximized()
+    if on_ready is not None:
+        QTimer.singleShot(0, lambda: on_ready(window))
 
     sys.exit(app.exec())
 

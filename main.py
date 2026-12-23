@@ -79,7 +79,7 @@ def check_dependencies(full_check: bool = False) -> bool:
     return True
 
 
-def main() -> None:
+def main(*, on_ready=None) -> None:
     """应用主函数。"""
     parser = argparse.ArgumentParser(description="AI全模态影像处理软件")
     parser.add_argument("--debug", action="store_true", help="启用调试模式")
@@ -132,7 +132,10 @@ def main() -> None:
     try:
         from src.ui import main as ui_main
 
-        ui_main()
+        if on_ready is None:
+            ui_main()
+        else:
+            ui_main(on_ready=on_ready)
     except Exception as exc:
         logger.critical(f"程序启动失败: {exc}", exc_info=True)
         sys.exit(1)
