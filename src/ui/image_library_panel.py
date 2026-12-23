@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QCursor, QDesktopServices, QPixmap
+from PySide6.QtGui import QCursor, QDesktopServices, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QGridLayout,
@@ -16,8 +16,10 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -29,10 +31,33 @@ from .style_sheet import role
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 from .thumbnails import load_thumbnail
+from .ui_utils import ElidedLabel
 
 # 类型检查时导入（不影响运行时）
 if TYPE_CHECKING:
     from ..ai import ImageIndexDatabase
+
+
+class LibraryPreview(QLabel):
+    """Scale the cached image into the space left above the metadata."""
+
+    def __init__(self):
+        super().__init__()
+        self.setAlignment(Qt.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.setMinimumHeight(64)
+        self.setMaximumHeight(204)
+
+    def paintEvent(self, event):
+        image = self.pixmap()
+        if image.isNull():
+            return super().paintEvent(event)
+        target = image.rect()
+        target.setSize(image.size().scaled(self.size(), Qt.KeepAspectRatio))
+        target.moveCenter(self.rect().center())
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            painter.drawPixmap(target, image)
 
 
 class ImageThumbnailWidget(QWidget):
@@ -303,7 +328,7 @@ class ImageLibraryPanel(QWidget):
                 count = self.image_db.get_image_count()
             except Exception:
                 pass
-        self.status_label = QLabel(f"图像库: {count} 张图片")
+        self.status_label = ElidedLabel(f"图像库: {count} 张图片")
         self.status_label.setObjectName("hint")
         layout.addWidget(self.status_label)
 
@@ -332,16 +357,14 @@ class ImageLibraryPanel(QWidget):
             self.details = QWidget()
             self.details.setFixedWidth(226)
             info = QVBoxLayout(self.details)
-            self.preview = QLabel()
-            self.preview.setFixedSize(204, 204)
-            self.preview.setAlignment(Qt.AlignCenter)
-            self.description = QLabel()
-            self.description.setTextFormat(Qt.PlainText)
-            self.description.setWordWrap(True)
-            self.description.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            info.addWidget(self.preview)
-            info.addWidget(self.description)
-            info.addStretch()
+            self.preview = LibraryPreview()
+            info.setContentsMargins(10, 4, 10, 4)
+            self.description = QPlainTextEdit()
+            self.description.setAccessibleName("照片信息与路径")
+            self.description.setReadOnly(True)
+            self.description.setMinimumHeight(52)
+            info.addWidget(self.preview, 2)
+            info.addWidget(self.description, 1)
             body.addWidget(self.details)
             row = QHBoxLayout()
             self.count = QLabel("单击选择，双击打开")
@@ -530,7 +553,7 @@ class ImageLibraryPanel(QWidget):
             path = next(reversed(chosen))
             thumb = next(t for t in self._thumbnails if t.image_path == path)
             meta = thumb.metadata
-            self.description.setText(
+            self.description.setPlainText(
                 f"{thumb.img_name}\n{meta.get('width', '?')} × {meta.get('height', '?')}"
                 f"\nID {thumb.img_id}\n{path}"
             )
@@ -549,11 +572,7 @@ class ImageLibraryPanel(QWidget):
         if image.isNull():
             self.preview.setText("文件已移走或无法读取")
         else:
-            self.preview.setPixmap(
-                QPixmap.fromImage(image).scaled(
-                    self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
-                )
-            )
+            self.preview.setPixmap(QPixmap.fromImage(image))
 
     def remove_selected(self):
         from PySide6.QtWidgets import QMessageBox

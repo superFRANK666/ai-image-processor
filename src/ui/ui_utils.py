@@ -2,8 +2,41 @@
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QEvent, QObject
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtWidgets import QLabel, QSizePolicy, QStylePainter
+
+
+class ElidedLabel(QLabel):
+    """Keep the complete plain text for accessibility and elide only when painting."""
+
+    def __init__(self, text=""):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setText(text)
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text)
+
+    def clear(self):
+        self.setText("")
+
+    def paintEvent(self, event):
+        rect = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideMiddle, rect.width())
+        if text == self.text():
+            return super().paintEvent(event)
+        with QStylePainter(self) as painter:
+            painter.drawItemText(
+                rect,
+                self.alignment(),
+                self.palette(),
+                self.isEnabled(),
+                text,
+                self.foregroundRole(),
+            )
 
 
 class WheelBlocker(QObject):

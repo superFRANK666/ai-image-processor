@@ -28,13 +28,13 @@ from ..core.batch import FORMATS, ExportOptions
 from .batch_queue import BatchQueue, BatchWorker
 from .image_picker_dialog import pick_images
 from .recipe_bar import add_recipes
-from .ui_utils import WheelBlocker, checkerboard, display_image
+from .ui_utils import ElidedLabel, WheelBlocker, checkerboard, display_image
 
 
 class ExportPreview(QLabel):
     def __init__(self):
         super().__init__()
-        self.setMinimumHeight(100)
+        self.setMinimumHeight(36)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         self.setAlignment(Qt.AlignCenter)
         self.setTextFormat(Qt.PlainText)
@@ -128,20 +128,18 @@ class BatchDialog(QDialog):
         header.resizeSection(1, 80)
         self.table.selectionModel().currentRowChanged.connect(self._changed)
         left.addWidget(self.table, 1)
-        self.detail = QLabel()
-        self.detail.setTextFormat(Qt.PlainText)
-        self.detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.detail = ElidedLabel()
         left.addWidget(self.detail)
         grid.addLayout(left, 3)
         settings = QGroupBox("导出副本")
         right = QVBoxLayout(settings)
+        right.setSpacing(6)
         self.proof = ExportPreview()
         right.addWidget(self.proof, 1)
-        self.filename = QLabel()
-        self.filename.setTextFormat(Qt.PlainText)
-        self.filename.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.filename = ElidedLabel()
         right.addWidget(self.filename)
         form = QFormLayout()
+        form.setVerticalSpacing(6)
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.grade = QComboBox()
         if editor._current_params is not None:
@@ -199,9 +197,7 @@ class BatchDialog(QDialog):
         self.progress.hide()
         root.addWidget(self.progress)
         footer = QHBoxLayout()
-        self.status = QLabel("保留原片，不覆盖同名文件")
-        self.status.setTextFormat(Qt.PlainText)
-        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.status = ElidedLabel("保留原片，不覆盖同名文件")
         footer.addWidget(self.status, 1)
         self.open_btn = QPushButton("查看副本")
         self.open_btn.clicked.connect(self._open_output)
@@ -318,12 +314,7 @@ class BatchDialog(QDialog):
         self.retry_btn.setEnabled(ready)
 
     def _message(self, text):
-        self.status.setText(
-            self.status.fontMetrics().elidedText(
-                text, Qt.ElideRight, max(220, self.status.width())
-            )
-        )
-        self.status.setToolTip(text)
+        self.status.setText(text)
 
     def _selected(self):
         index = self.table.currentIndex()
@@ -350,22 +341,13 @@ class BatchDialog(QDialog):
         if result and result.size:
             w, h = result.size
             info = f"{w}×{h} · {result.bytes_written / 1024:.1f} KiB · {info}"
-        self.detail.setText(
-            self.detail.fontMetrics().elidedText(
-                info, Qt.ElideMiddle, self.detail.width()
-            )
-        )
-        self.detail.setToolTip(info)
+        self.detail.setText(info)
         try:
             name = "名称示例 · " + self._options(preview=True).filename(path)
         except ValueError as exc:
             self.proof.reset(str(exc))
             return
-        self.filename.setText(
-            self.filename.fontMetrics().elidedText(
-                name, Qt.ElideMiddle, self.filename.width()
-            )
-        )
+        self.filename.setText(name)
         self.proof.reset("正在预览…")
         self._timer.start()
 

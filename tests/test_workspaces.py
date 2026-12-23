@@ -118,7 +118,7 @@ def test_library_preview_batch_and_remove_only_index(app, editor, db, monkeypatc
     panel.refresh()
     panel._thumbnails[0].clicked.emit(path)
     until(app, lambda: not panel.preview.pixmap().isNull())
-    assert path in panel.description.text() and panel.batch_btn.isEnabled()
+    assert path in panel.description.toPlainText() and panel.batch_btn.isEnabled()
     assert editor.thread is None
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
     panel.remove_btn.click()

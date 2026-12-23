@@ -323,7 +323,9 @@ class ImageViewer(QWidget):
         toolbar_layout.addWidget(zoom_in_btn)
 
         self.zoom_label = QLabel("100%")
-        self.zoom_label.setMinimumWidth(50)
+        self.zoom_label.setMinimumWidth(
+            self.zoom_label.fontMetrics().horizontalAdvance("1000.0%") + 4
+        )
         toolbar_layout.addWidget(self.zoom_label)
 
         toolbar_layout.addStretch()

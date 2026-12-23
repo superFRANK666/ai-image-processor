@@ -39,6 +39,7 @@ from .export_menu import ExportMenu
 from .history_menu import fill_history_menu
 from .image_picker_dialog import pick_images
 from .style_sheet import get_dark_style, get_light_style
+from .ui_utils import ElidedLabel
 from .visuals import icon, mark
 from .workspaces import Workspace, Workspaces
 
@@ -561,9 +562,7 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.statusbar)
 
         # 图像信息标签
-        self.image_info_label = QLabel("未加载图像")
-        self.image_info_label.setTextFormat(Qt.PlainText)
-        self.image_info_label.setMinimumWidth(0)
+        self.image_info_label = ElidedLabel("未加载图像")
         self.statusbar.addWidget(self.image_info_label, 1)
         self.statusbar.messageChanged.connect(
             lambda message: self.image_info_label.setVisible(not message)

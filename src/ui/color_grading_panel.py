@@ -3,13 +3,21 @@
 支持自然语言输入和参数手动调整
 """
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPropertyAnimation,
+    QSignalBlocker,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QMenu,
     QPushButton,
@@ -26,7 +34,7 @@ from ..core.runtime import models_enabled
 from .recipe_bar import RecipeBar
 from .style_sheet import role
 from .tone_curve import ToneCurvePanel
-from .ui_utils import WheelBlocker
+from .ui_utils import ElidedLabel, WheelBlocker
 from .visuals import icon, motion
 
 
@@ -141,8 +149,6 @@ class ColorGradingPanel(QWidget):
         super().__init__()
 
         # 防抖定时器 - 优化滑块调节性能
-        from PySide6.QtCore import QTimer
-
         self._debounce_timer = QTimer(self)
         self._debounce_timer.setSingleShot(True)
         self._debounce_timer.setInterval(150)  # 150ms 防抖延迟
@@ -210,10 +216,9 @@ class ColorGradingPanel(QWidget):
         style_layout.addWidget(reference)
 
         # 参考图片状态标签
-        self.reference_status_label = QLabel("")
+        self.reference_status_label = ElidedLabel()
         self.reference_status_label.hide()
         self.reference_status_label.setObjectName("hint")
-        self.reference_status_label.setWordWrap(True)
         style_layout.addWidget(self.reference_status_label)
         layout.addWidget(style_group)
 
@@ -299,15 +304,23 @@ class ColorGradingPanel(QWidget):
         more.setCheckable(True)
         self.more = more
         self.effects = effects_group
-        self.reveal = QPropertyAnimation(effects_group, b"maximumHeight", self)
+        # Animate a clipping viewport, keeping the controls at their natural height.
+        self.effects_clip = QWidget()
+        clip = QVBoxLayout(self.effects_clip)
+        clip.setContentsMargins(0, 0, 0, 0)
+        clip.setSizeConstraint(QLayout.SetNoConstraint)
+        clip.addWidget(effects_group)
+        self.reveal = QPropertyAnimation(self.effects_clip, b"maximumHeight", self)
         self.reveal.setDuration(170)
         self.reveal.setEasingCurve(QEasingCurve.OutCubic)
         self.reveal.finished.connect(self._finish_reveal)
+        self.parameters.verticalScrollBar().rangeChanged.connect(self._follow_reveal)
         more.setProperty("glyph", "down")
         more.toggled.connect(self._expand)
         effects_group.hide()
         params_layout.addWidget(more)
-        params_layout.addWidget(effects_group)
+        self.effects_clip.hide()
+        params_layout.addWidget(self.effects_clip)
 
         params_layout.addStretch()
         scroll_area.setWidget(params_widget)
@@ -330,18 +343,33 @@ class ColorGradingPanel(QWidget):
         if not motion(self):
             self._finish_reveal()
             return
-        start = 0 if self.effects.isHidden() else self.effects.height()
-        self.effects.setMaximumHeight(start)
+        start = 0 if self.effects.isHidden() else self.effects_clip.height()
         self.effects.show()
+        height = self.effects.sizeHint().height()
+        self.effects.setMinimumHeight(height)
+        self.effects_clip.setMaximumHeight(start)
+        self.effects_clip.show()
         self.reveal.setStartValue(start)
-        self.reveal.setEndValue(self.effects.sizeHint().height() if checked else 0)
+        self.reveal.setEndValue(height if checked else 0)
         self.reveal.start()
+
+    def _follow_reveal(self):
+        if self.more.isChecked() and self.reveal.state() == QPropertyAnimation.Running:
+            self._show_effects()
+
+    def _show_effects(self):
+        # Follow the growing content but never scroll the collapse control away.
+        bar = self.parameters.verticalScrollBar()
+        if self.more.isChecked():
+            bar.setValue(min(bar.maximum(), self.more.y()))
 
     def _finish_reveal(self):
         self.effects.setVisible(self.more.isChecked())
-        self.effects.setMaximumHeight(16777215)
+        self.effects_clip.setVisible(self.more.isChecked())
+        self.effects.setMinimumHeight(0)
+        self.effects_clip.setMaximumHeight(16777215)
         if self.more.isChecked():
-            self.parameters.ensureWidgetVisible(self.effects, 0, 4)
+            QTimer.singleShot(0, self, self._show_effects)
 
     def _reset_group(self, group):
         from dataclasses import replace

@@ -151,3 +151,76 @@ def test_comparison_keyboard_controls(editor):
     assert canvas._compare_position == 0.5
     editor.compare_btn.trigger()
     assert canvas.focusPolicy() == Qt.NoFocus
+
+
+def test_compact_effects_reveal_preserves_control_geometry(app, editor):
+    editor.resize(900, 600)
+    panel = editor.color_panel
+    bar = panel.parameters.verticalScrollBar()
+    app.processEvents()
+    for reduced in (False, True):
+        editor.reduce_motion.setChecked(reduced)
+        bar.setValue(bar.maximum())
+        panel.more.click()
+        if panel.reveal.state().value:
+            panel.reveal.pause()
+            panel.reveal.setCurrentTime(48)
+            app.processEvents()
+            assert panel.effects.height() >= panel.effects.sizeHint().height()
+            assert panel.effects_clip.height() < panel.effects.height()
+            panel.reveal.resume()
+        until(app, lambda: not panel.reveal.state().value)
+        until(app, lambda: 0 <= panel.more.y() - bar.value() < 8)
+        panel.more.click()
+        until(app, panel.effects.isHidden)
+
+
+def test_compact_batch_progress_preserves_fields(editor, app):
+    from src.ui.batch_dialog import BatchDialog
+
+    dialog = BatchDialog(editor, [])
+    dialog.resize(760, 510)
+    dialog.show()
+    dialog.progress.show()
+    dialog.filename.setText("照片" * 50 + ".jpg")
+    app.processEvents()
+    for field in (
+        dialog.grade,
+        dialog.format,
+        dialog.quality,
+        dialog.suffix,
+        dialog.edge,
+        dialog.conflict,
+    ):
+        assert field.height() >= field.minimumSizeHint().height()
+    assert dialog.filename.toolTip() == dialog.filename.text()
+    assert dialog.proof.height() >= 36
+    dialog.reject()
+
+
+def test_long_library_paths_do_not_overlap_preview(editor, app, tmp_path):
+    from pathlib import Path
+
+    editor.resize(900, 600)
+    editor.tabs.setCurrentIndex(Workspace.LIBRARY)
+    panel = editor.library_panel
+    path = str(tmp_path / ("中文测试" * 16 + ".png"))
+    Path(path).write_bytes(Path(editor.current_file_path).read_bytes())
+    panel.show_search_results([{"id": "42", "path": path}])
+    panel.select({path: "42"})
+    until(app, lambda: not panel.preview.pixmap().isNull())
+    app.processEvents()
+    assert panel.description.geometry().top() > panel.preview.geometry().bottom()
+    assert panel.description.toPlainText().endswith(path)
+    assert panel.description.verticalScrollBar().maximum() > 0
+    assert panel.description.horizontalScrollBar().maximum() == 0
+    assert panel.description.isReadOnly()
+
+
+def test_full_zoom_label_fits_compact_canvas(editor, app):
+    editor.resize(900, 600)
+    viewer = editor.image_viewer
+    viewer.zoom_slider.setValue(viewer.zoom_slider.maximum())
+    app.processEvents()
+    label = viewer.zoom_label
+    assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())

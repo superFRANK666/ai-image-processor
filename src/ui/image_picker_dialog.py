@@ -9,13 +9,13 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QVBoxLayout,
 )
 
 from .image_library_panel import ImageLibraryPanel
 from .library_search import LibrarySearch
+from .ui_utils import ElidedLabel
 
 if TYPE_CHECKING:
     from ..ai import ImageIndexDatabase
@@ -47,9 +47,8 @@ class ImagePickerDialog(QDialog):
         browser.image_selected.connect(lambda path: self.accept())
         browser.selection_changed.connect(self._selection)
         row = QHBoxLayout()
-        self.summary = QLabel()
+        self.summary = ElidedLabel()
         self.summary.setMinimumWidth(60)
-        self.summary.setWordWrap(True)
         row.addWidget(self.summary, 1)
         clear = QPushButton("清空选择")
         clear.clicked.connect(lambda: browser.select({}))
@@ -73,7 +72,7 @@ class ImagePickerDialog(QDialog):
     def _selection(self, paths):
         self.confirm.setEnabled(bool(paths))
         names = "、".join(Path(path).name for path in paths)
-        self.summary.setText(f"已选 {len(paths)} 张  {names[:45]}")
+        self.summary.setText(f"已选 {len(paths)} 张  {names}")
         self.summary.setToolTip(names)
 
     def _on_browse_files(self):
