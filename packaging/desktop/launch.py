@@ -42,7 +42,7 @@ def start():
 
         return main(sys.argv[2:])
     if sys.platform == "win32" and "--no-ai" not in sys.argv:
-        pass  # Load the bundled CPU DLLs before Qt.
+        import torch  # noqa: F401 - initialize CPU DLLs before Qt
     from main import main
 
     if sys.argv[1:] == ["--self-test"]:

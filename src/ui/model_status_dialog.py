@@ -1,5 +1,8 @@
 """A read-only report for the model files, runtime and optional camera probe."""
 
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 from typing import ClassVar
 
@@ -185,7 +188,30 @@ class ModelStatusDialog(QDialog):
         self.details.setText(detail)
         self.copy_btn.setText("复制所选模型的安装命令")
         keys = "clip multilingual" if row["key"] == "multilingual" else row["key"]
-        self.command = f"python -m src.models --only {keys}"
+        root = Path(__file__).resolve().parents[2]
+        launcher = root / "launch.py"
+        if launcher.is_file() and (root / "runtime").is_dir():
+            python = (
+                root
+                / "runtime"
+                / ("python.exe" if sys.platform == "win32" else "bin/python3")
+            )
+            args = [
+                str(python),
+                "-I",
+                "-B",
+                str(launcher),
+                "--models",
+                "--only",
+                *keys.split(),
+            ]
+            self.command = (
+                subprocess.list2cmdline(args)
+                if sys.platform == "win32"
+                else shlex.join(args)
+            )
+        else:
+            self.command = f"python -m src.models --only {keys}"
         self.copy_btn.setToolTip(self.command)
 
     def _copy(self):

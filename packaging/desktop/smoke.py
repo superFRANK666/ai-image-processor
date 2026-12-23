@@ -28,6 +28,7 @@ def check(window, app):
     from src.ai import ColorGradingParams
     from src.core.camera_probe import scene
     from src.core.model_status import FILES, report
+    from src.ui.model_status_dialog import ModelStatusDialog
     from src.utils.image_io import imread, imwrite
 
     def wait(ready):
@@ -64,7 +65,11 @@ def check(window, app):
         window.undo()
         wait(lambda: window.thread is None)
         assert np.array_equal(pixels, window.current_image)
-    probes = report(list(FILES), probe_camera=True)["models"]
+    result = report(list(FILES), probe_camera=True)
+    dialog = ModelStatusDialog(result, window)
+    assert "launch.py" in dialog.command and "--models --only" in dialog.command
+    dialog.reject()
+    probes = result["models"]
     for row in probes:
         print(row["key"], row["probe"], flush=True)
         assert row["probe"]["state"] == "passed", row
