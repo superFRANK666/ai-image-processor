@@ -481,6 +481,8 @@ class MainWindow(QMainWindow):
             (self.compare_btn, "compare"),
         ):
             action.setIcon(icon(name, light))
+        # Re-polishing can change native size hints after the current event.
+        QTimer.singleShot(0, self.workspaces, self.workspaces.sync_panel_width)
         self.update()
 
     def _setup_toolbar(self):

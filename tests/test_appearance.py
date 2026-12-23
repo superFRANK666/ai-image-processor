@@ -26,13 +26,31 @@ def test_theme_switch_and_native_preferences(app, editor, tmp_path):
         assert not editor.workspaces.nav.button(index).icon().isNull()
         for area in editor.findChildren(QScrollArea):
             if area.isVisible():
-                assert area.horizontalScrollBar().maximum() == 0
+                assert area.horizontalScrollBar().maximum() == 0, (
+                    index,
+                    type(area.widget()).__name__,
+                    area.viewport().width(),
+                    area.widget().minimumSizeHint().width(),
+                    area.widget().width(),
+                    editor.tabs.width(),
+                    editor.workspaces._minimum_panel_width(),
+                )
     editor.library_panel.density.setValue(3)
     assert settings.value("tileSize", type=int) == 3
     assert settings.value("light", type=bool)
     editor.light_action.trigger()
     assert colors(editor) is DARK and editor.current_image is source
     assert not editor.isWindowModified()
+
+
+def test_theme_change_resizes_current_panel_without_navigation(app, editor):
+    editor.resize(900, 600)
+    params = editor.color_panel.parameters
+    params.widget().setMinimumWidth(396)
+    editor.workspaces.theme_button.click()
+    app.processEvents()
+    assert params.viewport().width() >= 396
+    assert params.horizontalScrollBar().maximum() == 0
 
 
 def test_exact_value_keyboard_and_reveal(app, editor):

@@ -114,6 +114,10 @@ class Workspaces(QWidget):
             minimum = max(minimum, width)
         return min(minimum, 560)
 
+    def sync_panel_width(self):
+        library = self.tabs.currentIndex() == Workspace.LIBRARY
+        self.tabs.setMinimumWidth(340 if library else self._minimum_panel_width())
+
     def showEvent(self, event):
         super().showEvent(event)
         self._workspace(self.tabs.currentIndex())
@@ -124,7 +128,7 @@ class Workspaces(QWidget):
         self.nav.button(index).setChecked(True)
         self.tabs.show()
         self.tabs.setMaximumWidth(16777215 if library else 560)
-        self.tabs.setMinimumWidth(340 if library else self._minimum_panel_width())
+        self.sync_panel_width()
         self.stage.setVisible(not library)
         self.collapse_button.setVisible(not library)
         if not library:
