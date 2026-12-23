@@ -18,6 +18,13 @@ The project is designed for local/offline usage after model download, with a PyS
 
 Use the left navigation to switch between **调色** (grading), **主体与背景** (selection and backgrounds), **3D 创作** (mesh and animation) and **图库** (library). The first two share a zoomable canvas. Scroll to zoom and drag with the middle button to pan. **视图** can hide either sidebar. Adjusting color preserves the selection and the last render. Regenerate a marked preview before exporting if you want the latest edits.
 
+Switch between light and dark with the sun or moon button. Choose **视图 → 减少动效** to skip transitions. Low-memory mode skips them automatically. The desktop app remembers your theme, motion preference and library thumbnail size on this device.
+
+- Type an exact value beside a grading slider or adjust it with the arrow keys.
+- In **对比**, drag the divider or move it with Left and Right. Hold Shift for larger steps and press Home to center it.
+- In **主体与背景**, adjust the overlay color and opacity to inspect edges. These controls only change the preview.
+- In **图库**, use the size slider to resize thumbnails while keeping your selection.
+
 Use **保存** to save the current document, **另存为** to change its path, or **导出 → 图片副本** to keep editing the original. The export menu also offers masks, transparent images, frames, animated or static models and video.
 
 ## Key Features

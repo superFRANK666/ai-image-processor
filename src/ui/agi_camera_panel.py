@@ -35,8 +35,10 @@ if TYPE_CHECKING:
 from ..core.runtime import models_enabled
 from .image_picker_dialog import pick_images
 from .selection_canvas import SelectionCanvas
+from .style_sheet import role
 from .ui_utils import WheelBlocker
 from .ui_utils import display_image as to_qimage
+from .visuals import draw_studio, motion
 
 
 class AnimationPreview(QLabel):
@@ -49,14 +51,46 @@ class AnimationPreview(QLabel):
         self.setAlignment(Qt.AlignCenter)
         self.setMinimumSize(280, 350)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.setStyleSheet("background: #1a1a1a; border: 1px solid #404040;")
+        self.setObjectName("preview")
         self._frames = []
         self._current_frame = 0
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.timeout.connect(self._next_frame)
         self._clock = QElapsedTimer()
+        self.busy = False
+        self.spin = QTimer(self)
+        self.spin.setInterval(48)
+        self.spin.timeout.connect(self.update)
+        self.elapsed = QElapsedTimer()
         self.set_frames([])
+
+    def set_busy(self, busy):
+        self.busy = busy
+        if busy:
+            self.elapsed.start()
+        self._sync_motion()
+        self.update()
+
+    def _sync_motion(self):
+        if self.busy and self.isVisible() and motion(self) and not self._frames:
+            self.spin.start()
+        else:
+            self.spin.stop()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_motion()
+
+    def hideEvent(self, event):
+        self.spin.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        if self._frames:
+            return super().paintEvent(event)
+        delta = self.elapsed.elapsed() / 850 if self.spin.isActive() else 0
+        draw_studio(self, 0.68 + delta, self.busy)
 
     def sizeHint(self):
         # Let the scroll area follow the viewport height, not the last pixmap.
@@ -76,6 +110,7 @@ class AnimationPreview(QLabel):
     def set_frames(self, frames):
         self.pause()
         self._frames = frames
+        self._sync_motion()
         self._current_frame = 0
         if frames:
             self.seek(0)
@@ -177,6 +212,7 @@ class AGICameraPanel(QWidget):
 
         # 物体选择区域
         self.subject = selection_group = QGroupBox("选择主体")
+        selection_group.setObjectName("subject")
         selection_group.setStyleSheet("QPushButton {padding: 6px 9px;}")
         selection_layout = QVBoxLayout(selection_group)
 
@@ -231,7 +267,7 @@ class AGICameraPanel(QWidget):
         # 选择状态
         self.selection_status = QLabel("点选或划线，复杂主体建议框选")
         self.selection_status.setTextFormat(Qt.PlainText)
-        self.selection_status.setStyleSheet("color: #888;")
+        role(self.selection_status, "hint")
         self.selection_status.setWordWrap(True)
         actions = QHBoxLayout()
         selection_layout.addWidget(self.selection_status)
@@ -243,6 +279,58 @@ class AGICameraPanel(QWidget):
             lambda: self.candidate_requested.emit(self._next_candidate)
         )
         selection_layout.addWidget(self.candidate_btn)
+        self.overlay_controls = QWidget()
+        overlay_layout = QVBoxLayout(self.overlay_controls)
+        overlay_layout.setContentsMargins(0, 0, 0, 0)
+        adjustment = QHBoxLayout()
+        overlay_layout.addLayout(adjustment)
+        adjustment.setContentsMargins(0, 4, 0, 4)
+        adjustment.addWidget(QLabel("选区叠加"))
+        self.opacity = QSlider(Qt.Horizontal)
+        self.opacity.setRange(0, 100)
+        self.opacity.setValue(50)
+        self.opacity.setAccessibleName("选区叠加不透明度")
+        self.opacity.setToolTip("仅改变预览，蒙版与导出结果保持不变")
+        self.opacity.installEventFilter(self._wheel_blocker)
+        self.opacity.valueChanged.connect(self.image_view.set_opacity)
+        adjustment.addWidget(self.opacity, 1)
+        percent = QLabel("50%")
+        percent.setObjectName("hint")
+        percent.setMinimumWidth(40)
+        percent.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.opacity.valueChanged.connect(lambda value: percent.setText(f"{value}%"))
+        adjustment.addWidget(percent)
+        swatches = QHBoxLayout()
+        swatches.addWidget(QLabel("标记颜色"))
+        swatches.addStretch()
+        self.tints = QButtonGroup(self)
+        for name, color in (
+            ("蓝色", "#458aff"),
+            ("薄荷绿", "#19d69b"),
+            ("珊瑚红", "#ff596c"),
+            ("琥珀色", "#ffb329"),
+        ):
+            button = QPushButton()
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setFixedSize(24, 24)
+            button.setToolTip(name + " · 仅改变选区预览")
+            button.setAccessibleName(name + "选区叠加")
+            button.setStyleSheet(
+                f"QPushButton {{background:{color};border:2px solid transparent;border-radius:12px;padding:0;}}"
+                "QPushButton:checked {border:2px solid #ffffff; color:#101422; font-weight:bold;}"
+                "QPushButton:hover, QPushButton:focus {border:2px solid #292154;}"
+            )
+            button.toggled.connect(
+                lambda checked, b=button: b.setText("✓" if checked else "")
+            )
+            button.clicked.connect(lambda checked, c=color: self.image_view.set_tint(c))
+            self.tints.addButton(button)
+            swatches.addWidget(button)
+        self.tints.buttons()[0].setChecked(True)
+        overlay_layout.addLayout(swatches)
+        self.overlay_controls.hide()
+        selection_layout.addWidget(self.overlay_controls)
         self.import_mask_btn = QPushButton("导入蒙版…")
         self.import_mask_btn.setToolTip(
             "使用同尺寸图片的透明通道或灰度值，保留半透明边缘"
@@ -275,7 +363,7 @@ class AGICameraPanel(QWidget):
         selection_layout.addStretch()
         tip = QLabel("滚轮缩放，中键拖动。编辑时可用画笔补选或擦除。")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color: #b2bdcc")
+        tip.setObjectName("hint")
         selection_layout.insertWidget(1, tip)
         self.source = QComboBox()
         self.source.addItems(["当前图片", "已选主体", "多视角图片"])
@@ -289,13 +377,13 @@ class AGICameraPanel(QWidget):
         preview_layout = QVBoxLayout(self.preview_group)
         hint = QLabel("单图生成的是可见面的浮雕，背面沿用正面的颜色。")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #bbb; font-size: 11px;")
+        hint.setObjectName("hint")
         preview_layout.addWidget(hint)
         self.stale = QLabel(
             "图片或选区已更改。预览和导出仍使用上次生成的结果，请按需重新生成。"
         )
         self.stale.setWordWrap(True)
-        self.stale.setStyleSheet("color: #ffd080")
+        self.stale.setObjectName("warning")
         preview_layout.addWidget(self.stale)
 
         self.preview = AnimationPreview()
@@ -319,9 +407,11 @@ class AGICameraPanel(QWidget):
 
         self.play_btn = QPushButton("播放")
         self.play_btn.setCheckable(True)
+        self.play_btn.setProperty("glyph", "play")
         control_layout.addWidget(self.play_btn)
 
         self.stop_btn = QPushButton("停止")
+        self.stop_btn.setProperty("glyph", "stop")
         control_layout.addWidget(self.stop_btn)
 
         control_layout.addStretch()
@@ -353,6 +443,7 @@ class AGICameraPanel(QWidget):
         self.depth_slider.installEventFilter(self._wheel_blocker)
         depth_layout.addWidget(self.depth_slider)
         self.depth_label = QLabel("0.70")
+        self.depth_label.setObjectName("hint")
         self.depth_label.setFixedWidth(45)  # 固定数值宽度
         depth_layout.addWidget(self.depth_label)
         params_layout.addLayout(depth_layout)
@@ -402,7 +493,7 @@ class AGICameraPanel(QWidget):
 
         # 说明文字
         multiview_hint = QLabel("按环绕顺序选择同一物体的照片，融合深度生成近似表面")
-        multiview_hint.setStyleSheet("color: #888; font-size: 11px;")
+        multiview_hint.setObjectName("hint")
         multiview_hint.setWordWrap(True)
         multiview_layout.addWidget(multiview_hint)
 
@@ -435,6 +526,7 @@ class AGICameraPanel(QWidget):
         layout.addWidget(self.output)
         self.generate_btn = QPushButton("生成 3D 模型")
         self.generate_btn.setProperty("primary", True)
+        self.generate_btn.setProperty("glyph", "cube")
         self.generate_btn.setMinimumHeight(38)
         layout.addWidget(self.generate_btn)
         self.requirement = QLabel()
@@ -489,9 +581,6 @@ class AGICameraPanel(QWidget):
             (self.path_mode_btn, "path"),
         ):
             self.mode_group.addButton(button)
-            button.setStyleSheet(
-                "QPushButton:checked {background: #196399; border-color: #70caff;}"
-            )
             button.clicked.connect(
                 lambda checked, value=mode: self.image_view.set_selection_mode(value)
             )
@@ -526,13 +615,15 @@ class AGICameraPanel(QWidget):
     def _on_clear_selection(self):
         """清除选择"""
         self.mark_stale()
+        self.overlay_controls.hide()
+        self.opacity.setValue(50)
         self.preserve_mask = False
         self._has_selection = False
         self.candidate_btn.hide()
         self.cutout_btn.setEnabled(False)
         self._sync_generation()
         self.selection_status.setText("点选或划线，复杂主体建议框选")
-        self.selection_status.setStyleSheet("color: #888;")
+        role(self.selection_status, "hint")
         self.selection_cleared.emit()
 
         self.image_view.set_mask(None)
@@ -555,6 +646,7 @@ class AGICameraPanel(QWidget):
     ):
         """设置选择结果"""
         self._has_selection = success
+        self.overlay_controls.setVisible(success)
         self._sync_generation()
         self.cutout_btn.setEnabled(success)
         self.selection_changed.emit()
@@ -564,11 +656,11 @@ class AGICameraPanel(QWidget):
             self.candidate_btn.setText(f"换轮廓 {index + 1}/{count}")
         if success:
             self.selection_status.setText("已选中主体")
-            self.selection_status.setStyleSheet("color: #4CAF50;")
+            role(self.selection_status, "success")
         else:
             self.image_view.set_mask(None)
             self.selection_status.setText(message or "选择失败，请重试")
-            self.selection_status.setStyleSheet("color: #f44336;")
+            role(self.selection_status, "failure")
 
     @property
     def selection(self):

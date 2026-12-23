@@ -18,9 +18,11 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QStatusBar,
     QToolBar,
     QToolButton,
+    QWidget,
 )
 
 # 导入配置 (使用相对导入)
@@ -36,7 +38,8 @@ from ..utils.pixels import checked_selection, output_pixels, read_pixels, read_s
 from .export_menu import ExportMenu
 from .history_menu import fill_history_menu
 from .image_picker_dialog import pick_images
-from .style_sheet import get_dark_style
+from .style_sheet import get_dark_style, get_light_style
+from .visuals import icon, mark
 from .workspaces import Workspace, Workspaces
 
 # 延迟导入 AI 模块（类型检查时导入,运行时延迟）
@@ -119,7 +122,7 @@ class MainWindow(QMainWindow):
         self.color_panel.setEnabled(False)
 
         # 应用样式
-        self.setStyleSheet(get_dark_style())
+        self._appearance(False)
 
         # 延迟加载图像数据库（在窗口显示后加载，避免阻塞启动）
         # 从100ms增加到1000ms，让窗口先显示，用户体验更好
@@ -386,6 +389,20 @@ class MainWindow(QMainWindow):
             "切换参数面板", lambda: self.tabs.setVisible(self.tabs.isHidden())
         )
         self.panel_action.setShortcut("Ctrl+Alt+2")
+        self.workspaces.collapse_button.clicked.connect(self.panel_action.trigger)
+        self.light_action = view_menu.addAction("浅色主题")
+        self.light_action.setCheckable(True)
+        self.light_action.toggled.connect(self._appearance)
+        self.workspaces.theme_button.clicked.connect(self.light_action.trigger)
+        self.reduce_motion = view_menu.addAction("减少动效")
+        self.reduce_motion.setCheckable(True)
+        self.reduce_motion.toggled.connect(
+            lambda value: self.setProperty("reduceMotion", value)
+        )
+        self.reduce_motion.toggled.connect(self.agi_panel.preview._sync_motion)
+        if low_memory():
+            self.reduce_motion.setChecked(True)
+            self.reduce_motion.setEnabled(False)
         manage_library_action = QAction("图库", self)
         manage_library_action.triggered.connect(self.open_library_manager)
         view_menu.addAction(manage_library_action)
@@ -423,10 +440,61 @@ class MainWindow(QMainWindow):
         about_action.triggered.connect(self.show_about)
         help_menu.addAction(about_action)
 
+    def bind_preferences(self, settings):
+        """Persist explicit UI choices only in the desktop entry point."""
+        for key, action in (
+            ("light", self.light_action),
+            ("reducedMotion", self.reduce_motion),
+        ):
+            if action.isEnabled():
+                action.setChecked(settings.value(key, False, type=bool))
+                action.toggled.connect(lambda value, k=key: settings.setValue(k, value))
+        density = self.library_panel.density
+        density.setValue(settings.value("tileSize", 1, type=int))
+        density.valueChanged.connect(lambda v: settings.setValue("tileSize", v))
+
+    def _appearance(self, light):
+        self.setProperty("light", light)
+        self.setStyleSheet(get_light_style() if light else get_dark_style())
+        toggle = self.workspaces.theme_button
+        toggle.setProperty("glyph", "moon" if light else "sun")
+        toggle.setToolTip("切换深色主题" if light else "切换浅色主题")
+        toggle.setAccessibleName(toggle.toolTip())
+        for button in self.findChildren(QToolButton) + self.findChildren(QPushButton):
+            glyph = button.property("glyph")
+            if glyph:
+                button.setIcon(
+                    icon(
+                        glyph,
+                        light,
+                        button.objectName() == "export"
+                        or bool(button.property("primary")),
+                    )
+                )
+        for action, name in (
+            (self.open_action, "open"),
+            (self.save_action, "save"),
+            (self.undo_action, "undo"),
+            (self.redo_action, "redo"),
+            (self.reset_action, "reset"),
+            (self.batch_action, "batch"),
+            (self.compare_btn, "compare"),
+        ):
+            action.setIcon(icon(name, light))
+        self.update()
+
     def _setup_toolbar(self):
         """设置工具栏"""
         toolbar = QToolBar("主工具栏")
-        toolbar.setIconSize(QSize(24, 24))
+        toolbar.setIconSize(QSize(18, 18))
+        toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        logo = QLabel()
+        logo.setPixmap(mark())
+        logo.setToolTip("AI Image Processor")
+        logo.setFixedWidth(44)
+        logo.setAlignment(Qt.AlignCenter)
+        toolbar.addWidget(logo)
+        toolbar.addSeparator()
         toolbar.setMovable(False)
         self.addToolBar(toolbar)
 
@@ -442,23 +510,35 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.undo_action)
         toolbar.addAction(self.redo_action)
         self.history_btn = QToolButton()
-        self.history_btn.setText("历史记录")
+        for action in (self.undo_action, self.redo_action):
+            toolbar.widgetForAction(action).setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.history_btn.setText("历史")
+        self.history_btn.setObjectName("history")
+        self.history_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.history_btn.setProperty("glyph", "history")
         self.history_btn.setToolTip("跳到任意调色步骤，勾选项为当前画面")
         self.history_btn.setPopupMode(QToolButton.InstantPopup)
         self.history_btn.setMenu(self.history_menu)
         toolbar.addWidget(self.history_btn)
 
         toolbar.addAction(self.reset_action)
-        toolbar.addSeparator()
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        toolbar.addWidget(spacer)
         compare_btn = QAction("对比", self)
         compare_btn.setCheckable(True)
-        compare_btn.setToolTip("显示前后对比")
+        compare_btn.setToolTip(
+            "拖动分界线对比原图与效果。左右键微调，Shift 加速，Home 居中"
+        )
         compare_btn.triggered.connect(self.toggle_compare)
         toolbar.addAction(compare_btn)
         self.compare_btn = compare_btn
         self.export_menu = menu = ExportMenu(self)
         self.export_button = export = QToolButton()
         export.setText("导出")
+        export.setObjectName("export")
+        export.setProperty("glyph", "export")
+        export.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         export.setPopupMode(QToolButton.InstantPopup)
         export.setMenu(menu)
         toolbar.addWidget(export)
@@ -470,6 +550,7 @@ class MainWindow(QMainWindow):
             self.copy_action,
             self.paste_action,
         ]
+        self.image_viewer.image_label.open_btn.clicked.connect(self.open_action.trigger)
         self._update_actions()
 
     def _setup_statusbar(self):
@@ -564,8 +645,14 @@ class MainWindow(QMainWindow):
         urls = event.mimeData().urls()
         if urls and all(u.isLocalFile() for u in urls):
             event.acceptProposedAction()
+            self.image_viewer.image_label.drop_hint(True)
+
+    def dragLeaveEvent(self, event):
+        self.image_viewer.image_label.drop_hint(False)
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
+        self.image_viewer.image_label.drop_hint(False)
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
         if not paths:
             return
@@ -834,7 +921,7 @@ class MainWindow(QMainWindow):
             self.cancel_btn.setEnabled(False)
             self.statusbar.showMessage("将在当前处理步骤结束后停止…")
 
-    def _start(self, func, callback, kind, total=0):
+    def _start(self, func, callback, kind, total=0, *, rendering=False):
         if not self._idle():
             return
         if kind != "调色" and self.color_panel._debounce_timer.isActive():
@@ -856,10 +943,14 @@ class MainWindow(QMainWindow):
         self.thread.progress.connect(self.progress_bar.setValue)
         self.thread.finished.connect(self._finished)
         self._update_actions()
+        if rendering:
+            self.agi_panel.preview.set_busy(True)
         self.thread.start()
 
     def _finished(self):
         worker, self.thread = self.thread, None
+        if self.agi_panel.preview.busy:
+            self.agi_panel.preview.set_busy(False)
         worker.deleteLater()
         self._update_actions()
         self.progress_bar.hide()
@@ -1124,7 +1215,7 @@ class MainWindow(QMainWindow):
                 f"3D 模型已生成 · {depth.backend} / {depth.device.upper()}", 5000
             )
 
-        self._start(run, done, "生成 3D 模型", 1)
+        self._start(run, done, "生成 3D 模型", 1, rendering=True)
 
     def generate_animation(self, params):
         if self.current_image is None:
@@ -1173,7 +1264,7 @@ class MainWindow(QMainWindow):
                 5000,
             )
 
-        self._start(run, done, kind, count)
+        self._start(run, done, kind, count, rendering=True)
 
     def export_animation(self, frames, path, fps):
         suffix = Path(path).suffix.lower()
@@ -1479,7 +1570,10 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("AI全模态影像处理")
 
+    from PySide6.QtCore import QSettings
+
     window = MainWindow()
+    window.bind_preferences(QSettings("AI Image Processor", "Desktop"))
     window.showMaximized()
 
     sys.exit(app.exec())

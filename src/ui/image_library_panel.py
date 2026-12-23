@@ -18,12 +18,14 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
 
-from ..core.runtime import models_enabled
+from ..core.runtime import low_memory, models_enabled
 from .library_filters import LibraryFilterButton
+from .style_sheet import role
 
 # 导入中文路径安全的图像IO函数 (使用相对导入)
 from .thumbnails import load_thumbnail
@@ -62,21 +64,17 @@ class ImageThumbnailWidget(QWidget):
         self.img_label = QLabel()
         self.img_label.setFixedSize(size, size)
         self.img_label.setAlignment(Qt.AlignCenter)
-        self.img_label.setStyleSheet("""
-            QLabel {
-                background: #2d2d2d;
-                border: 2px solid #404040;
-                border-radius: 4px;
-            }
-        """)
+        self.img_label.setObjectName("tile")
         self.img_label.setCursor(Qt.PointingHandCursor)
-        self._load_thumbnail(size)
+        self._source = None
+        self._load_thumbnail(120 if low_memory() else 202)
         layout.addWidget(self.img_label)
 
         # 文字标签
         self.name_label = QLabel(self.img_name)
         self.name_label.setAlignment(Qt.AlignCenter)
-        self.name_label.setStyleSheet("color: #cccccc; font-size: 11px;")
+        self.name_label.setObjectName("hint")
+        self.name_label.setTextFormat(Qt.PlainText)
 
         # 省略长文本
         font_metrics = self.name_label.fontMetrics()
@@ -94,21 +92,27 @@ class ImageThumbnailWidget(QWidget):
         if image.isNull():
             self.img_label.setText("无法读取")
         else:
-            self.img_label.setPixmap(QPixmap.fromImage(image))
+            self._source = QPixmap.fromImage(image)
+            self.resize_tile(self.img_label.width())
+
+    def resize_tile(self, size):
+        self.setFixedWidth(size + 10)
+        self.img_label.setFixedSize(size, size)
+        self.name_label.setText(
+            self.name_label.fontMetrics().elidedText(
+                self.img_name, Qt.ElideMiddle, size
+            )
+        )
+        if self._source is not None:
+            self.img_label.setPixmap(
+                self._source.scaled(
+                    size - 6, size - 6, Qt.KeepAspectRatio, Qt.SmoothTransformation
+                )
+            )
 
     def set_selected(self, selected: bool):
-        if selected:
-            self.img_label.setStyleSheet(
-                "QLabel { background: #404040; border: 2px solid #0078d4; border-radius: 4px; }"
-            )
-            self.name_label.setStyleSheet(
-                "color: #0078d4; font-weight: bold; font-size: 11px;"
-            )
-        else:
-            self.img_label.setStyleSheet(
-                "QLabel { background: #2d2d2d; border: 2px solid #404040; border-radius: 4px; }"
-            )
-            self.name_label.setStyleSheet("color: #cccccc; font-size: 11px;")
+        role(self.img_label, "chosen" if selected else "tile")
+        role(self.name_label, "chosenName" if selected else "hint")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -199,8 +203,25 @@ class ImageLibraryPanel(QWidget):
     def _setup_ui(self):
         """设置UI"""
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(5, 5, 5, 5)
-        layout.setSpacing(5)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+        self.tile_size = 144
+        header = QHBoxLayout()
+        heading = QLabel("选择素材" if self.picker else "图库")
+        heading.setObjectName("heading")
+        header.addWidget(heading)
+        header.addStretch()
+        density = QLabel("缩略图大小")
+        density.setObjectName("hint")
+        header.addWidget(density)
+        self.density = QSlider(Qt.Horizontal)
+        self.density.setRange(0, 3)
+        self.density.setValue(1)
+        self.density.setFixedWidth(96)
+        self.density.setAccessibleName("缩略图大小")
+        self.density.valueChanged.connect(self._resize_tiles)
+        header.addWidget(self.density)
+        layout.addLayout(header)
 
         # 搜索栏
         search_layout = QHBoxLayout()
@@ -212,6 +233,7 @@ class ImageLibraryPanel(QWidget):
         search_layout.addWidget(self.filter_btn)
         self.search_btn = QPushButton("搜索")
         self.search_btn.setProperty("primary", True)
+        self.search_btn.setProperty("glyph", "search")
         self.search_btn.clicked.connect(self._on_search)
         search_layout.addWidget(self.search_btn)
         layout.addLayout(search_layout)
@@ -237,33 +259,18 @@ class ImageLibraryPanel(QWidget):
         self.new_group_btn.setFixedSize(28, 28)
         self.new_group_btn.setToolTip("新建分组")
         # 使用样式表美化 "+" 号
-        self.new_group_btn.setStyleSheet("""
-            QPushButton {
-                font-weight: bold;
-                font-size: 18px;
-                font-family: Arial, sans-serif;
-                background-color: #3c3c3c;
-                border: 1px solid #555555;
-                border-radius: 4px;
-                color: #e0e0e0;
-                padding: 0px;
-                padding-bottom: 3px;
-            }
-            QPushButton:hover {
-                background-color: #4a4a4a;
-                color: #ffffff;
-                border-color: #0078d4;
-            }
-        """)
+        self.new_group_btn.setStyleSheet("padding: 0; font-size: 17px;")
         self.new_group_btn.clicked.connect(self._on_new_group)
         tools.addWidget(self.new_group_btn)
 
         self.import_btn = QPushButton("导入")
+        self.import_btn.setProperty("glyph", "folder")
         self.import_btn.setToolTip("导入图片到库")
         self.import_btn.clicked.connect(self._on_import_btn_clicked)
         tools.addWidget(self.import_btn)
 
         self.refresh_btn = QPushButton("刷新")
+        self.refresh_btn.setProperty("glyph", "refresh")
         self.refresh_btn.clicked.connect(self._on_search)
         tools.addWidget(self.refresh_btn)
 
@@ -297,13 +304,13 @@ class ImageLibraryPanel(QWidget):
             except Exception:
                 pass
         self.status_label = QLabel(f"图像库: {count} 张图片")
+        self.status_label.setObjectName("hint")
         layout.addWidget(self.status_label)
 
         # 缩略图滚动区域
         scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
         scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll_area.setStyleSheet("QScrollArea { border: none; background: #1a1a1a; }")
 
         self.thumbnail_widget = QWidget()
         self.thumbnail_layout = QGridLayout(self.thumbnail_widget)
@@ -314,7 +321,12 @@ class ImageLibraryPanel(QWidget):
         scroll_area.setWidget(self.thumbnail_widget)
         self.scroll = scroll_area
         body = QHBoxLayout()
+        self.empty = QLabel()
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setObjectName("empty")
+        body.addWidget(self.empty, 1)
         body.addWidget(scroll_area, 1)
+        self._empty_state()
         layout.addLayout(body, 1)
         if not self.picker:
             self.details = QWidget()
@@ -436,10 +448,11 @@ class ImageLibraryPanel(QWidget):
         if not self.picker:
             self.select({})
         if not results:
+            self._empty_state()
             self.status_label.setText("未找到匹配的图片")
             return
 
-        thumb_size = 120
+        thumb_size = self.tile_size
         for result in results:
             image_path = result.get("path", "")
             if not image_path or (self.picker and not Path(image_path).exists()):
@@ -475,6 +488,7 @@ class ImageLibraryPanel(QWidget):
                 )
             thumb.setToolTip("\n".join(filter(None, (name, detail, image_path))))
         self._arrange_thumbnails()
+        self._empty_state()
         visible = len(self._thumbnails)
         missing = len(results) - visible
         suffix = f"，另有 {missing} 个文件已移走或无法访问" if missing else ""
@@ -591,11 +605,27 @@ class ImageLibraryPanel(QWidget):
         super().resizeEvent(event)
         self._arrange_thumbnails()
 
+    def _empty_state(self):
+        self.empty.setVisible(not self._thumbnails)
+        self.scroll.setVisible(bool(self._thumbnails))
+        if self.search_input.text().strip():
+            self.empty.setText("没有匹配的照片\n\n试试其他关键词，或减少筛选条件")
+        elif self.picker:
+            self.empty.setText("当前分组暂无照片\n\n可以从本地文件选择")
+        else:
+            self.empty.setText("当前分组暂无照片\n\n点击「导入」添加照片，或切换分组")
+
+    def _resize_tiles(self, step):
+        self.tile_size = 112 + step * 32
+        for thumb in self._thumbnails:
+            thumb.resize_tile(self.tile_size)
+        self._arrange_thumbnails()
+
     def _arrange_thumbnails(self):
         if not self._thumbnails:
             return
         reserved = 236 if not self.picker and self.selected else 0
-        cols = max(1, (self.width() - reserved - 40) // 135)
+        cols = max(1, (self.width() - reserved - 62) // (self.tile_size + 15))
         if self.thumbnail_layout.count() and getattr(self, "_columns", None) == cols:
             return
         self._columns = cols

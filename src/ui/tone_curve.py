@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..ai.tone import IDENTITY, MAX_POINTS, auto_curve, histograms, validate_curve
+from .style_sheet import colors as theme_colors
 from .ui_utils import WheelBlocker
 
 
@@ -72,12 +73,15 @@ class CurveGraph(QWidget):
 
     def paintEvent(self, event):
         plot = self._plot()
+        palette = theme_colors(self)
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
-            painter.setBrush(QColor("#15191e"))
-            painter.setPen(QColor("#64c9ff" if self.hasFocus() else "#404851"))
+            painter.setBrush(QColor(palette["plot"]))
+            painter.setPen(
+                QColor(palette["accent"] if self.hasFocus() else palette["line"])
+            )
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 5, 5)
-            painter.setPen(QColor("#323b46"))
+            painter.setPen(QColor(palette["grid"]))
             for i in range(5):
                 t = 255 * i / 4
                 painter.drawLine(self._location(t, 0), self._location(t, 255))
@@ -85,7 +89,9 @@ class CurveGraph(QWidget):
             if self.counts is not None:
                 channels = self.counts[1:] if self.show_rgb else self.counts[:1]
                 colors = (
-                    ["#f26677", "#5fdb94", "#648cff"] if self.show_rgb else ["#94b4cc"]
+                    ["#f26677", "#5fdb94", "#648cff"]
+                    if self.show_rgb
+                    else [palette["histogram"]]
                 )
                 scale = np.sqrt(max(1, channels.max()))
                 painter.setPen(Qt.NoPen)
@@ -104,11 +110,13 @@ class CurveGraph(QWidget):
             painter.setPen(QPen(QColor("#697989"), 1, Qt.DashLine))
             painter.drawLine(plot.bottomLeft(), plot.topRight())
             points = [self._location(*p) for p in self._points]
-            painter.setPen(QPen(QColor("#77dcff"), 2))
+            painter.setPen(QPen(QColor(palette["accent"]), 2))
             painter.drawPolyline(QPolygonF(points))
             for i, point in enumerate(points):
                 painter.setBrush(
-                    QColor("#77dcff" if i == self._selected else "#15191e")
+                    QColor(
+                        palette["accent"] if i == self._selected else palette["plot"]
+                    )
                 )
                 painter.drawEllipse(point, 4, 4)
 
@@ -194,7 +202,9 @@ class ToneCurvePanel(QGroupBox):
         super().__init__("曲线与直方图")
         self.graph = CurveGraph()
         layout = QVBoxLayout(self)
-        self.setStyleSheet("QPushButton {padding: 5px 7px;} QComboBox {padding-left: 4px;}")
+        self.setStyleSheet(
+            "QPushButton {padding: 5px 7px;} QComboBox {padding-left: 4px;}"
+        )
         controls = QHBoxLayout()
         controls.setSpacing(4)
         self.mode = QComboBox()
@@ -226,6 +236,8 @@ class ToneCurvePanel(QGroupBox):
         self.clipping = QLabel()
         self.clipping.setToolTip("当前效果中亮度等于 0 或 255 的采样占比")
         self.graph.selection_changed.connect(self._position)
+        self.position.setObjectName("hint")
+        self.clipping.setObjectName("hint")
         info.addWidget(self.position)
         info.addStretch()
         info.addWidget(self.clipping)

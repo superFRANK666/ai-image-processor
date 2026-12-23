@@ -209,9 +209,6 @@ class CutoutDialog(QDialog):
         self.erase = QPushButton("擦除")
         for button in (self.add, self.erase):
             button.setCheckable(True)
-            button.setStyleSheet(
-                "QPushButton:checked { background: #196399; border-color: #70caff; }"
-            )
             self.brushes.addButton(button)
             bar.addWidget(button)
         self.add.setChecked(True)
@@ -322,7 +319,7 @@ class CutoutDialog(QDialog):
             "左键修整，右键擦除。滚轮缩放，中键平移。预览按比例缩小，导出保留原图细节。"
         )
         help_label.setWordWrap(True)
-        help_label.setStyleSheet("color: #abb7c4; padding: 4px;")
+        help_label.setObjectName("hint")
         right.addWidget(help_label)
         layout.addWidget(scroll)
         root.addWidget(self.controls, 1)

@@ -38,7 +38,7 @@ class ExportPreview(QLabel):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         self.setAlignment(Qt.AlignCenter)
         self.setTextFormat(Qt.PlainText)
-        self.setStyleSheet("background: #15191e; color: #aab5c1; border-radius: 4px;")
+        self.setObjectName("preview")
         self.checker = checkerboard()
         self.frame = None
         self.reset()
@@ -112,9 +112,7 @@ class BatchDialog(QDialog):
         left.addLayout(tools)
         self.empty = QLabel("将照片或文件夹拖到此处\n\n也可以从本地或图库添加")
         self.empty.setAlignment(Qt.AlignCenter)
-        self.empty.setStyleSheet(
-            "color: #aab5c1; border: 1px dashed #55606d; border-radius: 6px;"
-        )
+        self.empty.setObjectName("empty")
         left.addWidget(self.empty, 1)
         self.table = QTableView()
         self.table.setModel(self.queue)
@@ -123,10 +121,7 @@ class BatchDialog(QDialog):
         self.table.verticalHeader().hide()
         self.table.setShowGrid(False)
         self.table.setTextElideMode(Qt.ElideMiddle)
-        self.table.setStyleSheet("""
-            QTableView {border: 1px solid #404851; selection-background-color: #24486a;}
-            QHeaderView::section {background: #303740; border: 0; padding: 7px; color: #d6dce5;}
-        """)
+        self.table.setAlternatingRowColors(True)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Stretch)
         header.setSectionResizeMode(1, QHeaderView.Fixed)
@@ -184,7 +179,7 @@ class BatchDialog(QDialog):
         form.addRow("遇到重名", self.conflict)
         right.addLayout(form)
         self.note = QLabel()
-        self.note.setStyleSheet("color: #aab5c1; font-size: 12px;")
+        self.note.setObjectName("hint")
         self.note.setWordWrap(True)
         right.addWidget(self.note)
         grid.addWidget(settings, 2)

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QWheelEvent
+from PySide6.QtGui import QColor, QPainter, QPen, QRadialGradient, QWheelEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -19,7 +19,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .style_sheet import colors
 from .ui_utils import WheelBlocker, checkerboard, display_image
+from .visuals import landscape
 
 
 class ImageLabel(QLabel):
@@ -31,8 +33,27 @@ class ImageLabel(QLabel):
         super().__init__()
         self.setAlignment(Qt.AlignCenter)
         self.setWordWrap(True)
-        self.setText("拖入一张照片开始编辑\n拖入多张照片或文件夹进行批量导出")
-        self.setStyleSheet("background: #191b20; color: #b1b8c5; font-size: 14px;")
+        self._dropping = False
+        self.welcome = QWidget(self)
+        layout = QVBoxLayout(self.welcome)
+        layout.setSpacing(10)
+        layout.setContentsMargins(4, 0, 4, 0)
+        print_art = QLabel()
+        print_art.setPixmap(landscape())
+        title = QLabel("将照片拖到这里")
+        title.setObjectName("welcome")
+        note = QLabel("拖入多张图片或文件夹可批量导出")
+        note.setObjectName("hint")
+        self.open_btn = QPushButton("打开图片")
+        self.open_btn.setProperty("primary", True)
+        self.open_btn.setProperty("glyph", "open")
+        self.open_btn.setMinimumSize(132, 38)
+        self.open_btn.setCursor(Qt.PointingHandCursor)
+        for widget in (print_art, title, note, self.open_btn):
+            layout.addWidget(widget, 0, Qt.AlignCenter)
+        center = QVBoxLayout(self)
+        center.setContentsMargins(0, 0, 0, 0)
+        center.addWidget(self.welcome, 0, Qt.AlignCenter)
         self.checker = checkerboard()
         self._image = None
         self._original = None
@@ -45,10 +66,17 @@ class ImageLabel(QLabel):
         self._fit = False
 
     def set_image(self, image, alpha=None):
+        self.welcome.hide()
         self._image = display_image(image, alpha)
         self.update()
 
     def set_compare_mode(self, original, processed, alpha=None):
+        self.setFocusPolicy(Qt.StrongFocus if original is not None else Qt.NoFocus)
+        if original is None:
+            self.unsetCursor()
+        else:
+            self.setCursor(Qt.SplitHCursor)
+            self.setFocus()
         self._original = (
             display_image(original, alpha) if original is not None else None
         )
@@ -68,14 +96,40 @@ class ImageLabel(QLabel):
         rect.moveCenter(self.rect().center() + self._pan_offset)
         return rect
 
+    def drop_hint(self, active):
+        self._dropping = active
+        self.update()
+
     def paintEvent(self, event):
-        if self._image is None:
-            super().paintEvent(event)
+        theme = colors(self)
+        if self._image is None or self._dropping:
+            with QPainter(self) as painter:
+                painter.setRenderHint(QPainter.Antialiasing)
+                painter.fillRect(self.rect(), QColor(theme["canvas"]))
+                glow = QRadialGradient(
+                    self.rect().center(), min(self.width(), self.height()) * 0.68
+                )
+                glow.setColorAt(0, QColor(135, 98, 244, 49 if self._dropping else 28))
+                glow.setColorAt(1, QColor(135, 98, 244, 0))
+                painter.fillRect(self.rect(), glow)
+                painter.setPen(
+                    QPen(
+                        QColor(theme["accent"] if self._dropping else theme["line"]),
+                        1.5,
+                        Qt.DashLine,
+                    )
+                )
+                painter.drawRoundedRect(self.rect().adjusted(20, 20, -20, -20), 16, 16)
+                if self._image is not None:
+                    painter.setPen(QColor(theme["accent"]))
+                    painter.drawText(
+                        self.rect(), Qt.AlignCenter, "松开以打开图片或批量导出"
+                    )
             return
         # 让 Qt 裁剪到视口，高倍缩放不创建巨型位图。
         target = self._target()
         with QPainter(self) as painter:
-            painter.fillRect(self.rect(), QColor("#191b20"))
+            painter.fillRect(self.rect(), QColor(theme["canvas"]))
             painter.setRenderHint(QPainter.SmoothPixmapTransform, self._zoom < 1)
             if self._image.hasAlphaChannel():
                 painter.drawTiledPixmap(target.intersected(self.rect()), self.checker)
@@ -91,8 +145,30 @@ class ImageLabel(QLabel):
             painter.setClipRect(x, target.y(), target.width() - split, target.height())
             painter.drawImage(target, self._image)
             painter.setClipping(False)
-            painter.setPen(QPen(QColor("#53c9ff"), 2))
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(QPen(QColor("white"), 2))
             painter.drawLine(x, target.top(), x, target.bottom())
+            visible = self.rect().intersected(target)
+            if visible.height() >= 112 and visible.width() >= 220:
+                painter.setBrush(QColor(22, 23, 37, 210))
+                painter.drawEllipse(QPoint(x, visible.center().y()), 14, 14)
+                painter.drawText(
+                    QRect(x - 14, visible.center().y() - 14, 28, 28),
+                    Qt.AlignCenter,
+                    "‹  ›",
+                )
+                for left, label in (
+                    (visible.left() + 10, "原图"),
+                    (visible.right() - 66, "效果"),
+                ):
+                    if (label == "原图" and left + 56 < x) or (
+                        label == "效果" and left > x
+                    ):
+                        box = QRect(left, visible.top() + 10, 56, 25)
+                        painter.setPen(Qt.NoPen)
+                        painter.drawRoundedRect(box, 7, 7)
+                        painter.setPen(QColor("white"))
+                        painter.drawText(box, Qt.AlignCenter, label)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -156,7 +232,29 @@ class ImageLabel(QLabel):
 
     def mouseReleaseEvent(self, event):
         self._pan_start = None
-        self.unsetCursor()
+        if self._original is not None:
+            self.setCursor(Qt.SplitHCursor)
+        else:
+            self.unsetCursor()
+
+    def keyPressEvent(self, event):
+        if self._original is not None and event.key() in (
+            Qt.Key_Left,
+            Qt.Key_Right,
+            Qt.Key_Home,
+        ):
+            step = 0.1 if event.modifiers() & Qt.ShiftModifier else 0.01
+            if event.key() == Qt.Key_Home:
+                self._compare_position = 0.5
+            else:
+                direction = -1 if event.key() == Qt.Key_Left else 1
+                self._compare_position = max(
+                    0.0, min(1.0, self._compare_position + direction * step)
+                )
+            self.update()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _update_compare_position(self, pos):
         rect = self._target()
@@ -182,7 +280,6 @@ class ImageViewer(QWidget):
         scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
         scroll_area.setAlignment(Qt.AlignCenter)
-        scroll_area.setStyleSheet("QScrollArea { border: none; background: #1a1a1a; }")
 
         # 图像标签
         self.image_label.setToolTip(
@@ -194,25 +291,18 @@ class ImageViewer(QWidget):
 
         # 底部工具栏
         toolbar = QFrame()
-        toolbar.setMaximumHeight(40)
-        toolbar.setStyleSheet(
-            "QFrame { background: #2d2d2d; border-top: 1px solid #404040; }"
-        )
-
+        toolbar.setObjectName("zoomBar")
+        toolbar.setFixedHeight(46)
+        layout.setSpacing(0)
         toolbar_layout = QHBoxLayout(toolbar)
         toolbar_layout.setContentsMargins(10, 5, 10, 5)
 
         # 缩放控制
-        font = QFont()
-        font.setPointSize(14)
-        font.setBold(True)
-
-        zoom_out_btn = QPushButton("-")
-        zoom_out_btn.setFont(font)
-        zoom_out_btn.setFixedSize(30, 30)
+        zoom_out_btn = QPushButton()
+        zoom_out_btn.setProperty("glyph", "minus")
+        zoom_out_btn.setAccessibleName("缩小")
+        zoom_out_btn.setFixedSize(32, 30)
         zoom_out_btn.setToolTip("缩小")
-        # 微调样式以确保符号居中
-        zoom_out_btn.setStyleSheet("padding: 0; padding-bottom: 2px;")
         zoom_out_btn.clicked.connect(self.zoom_out)
         toolbar_layout.addWidget(zoom_out_btn)
 
@@ -224,11 +314,11 @@ class ImageViewer(QWidget):
         self.zoom_slider.installEventFilter(self._wheel_blocker)
         toolbar_layout.addWidget(self.zoom_slider)
 
-        zoom_in_btn = QPushButton("+")
-        zoom_in_btn.setFont(font)
-        zoom_in_btn.setFixedSize(30, 30)
+        zoom_in_btn = QPushButton()
+        zoom_in_btn.setProperty("glyph", "plus")
+        zoom_in_btn.setAccessibleName("放大")
+        zoom_in_btn.setFixedSize(32, 30)
         zoom_in_btn.setToolTip("放大")
-        zoom_in_btn.setStyleSheet("padding: 0; padding-bottom: 2px;")
         zoom_in_btn.clicked.connect(self.zoom_in)
         toolbar_layout.addWidget(zoom_in_btn)
 
@@ -240,14 +330,18 @@ class ImageViewer(QWidget):
 
         # 适应窗口按钮
         fit_btn = QPushButton("适应窗口")
+        fit_btn.setProperty("glyph", "fit")
         fit_btn.clicked.connect(self.fit_to_view)
         toolbar_layout.addWidget(fit_btn)
 
         # 实际大小按钮
-        actual_btn = QPushButton("实际大小")
+        actual_btn = QPushButton("1:1")
+        actual_btn.setToolTip("实际大小")
         actual_btn.clicked.connect(self.actual_size)
         toolbar_layout.addWidget(actual_btn)
 
+        self.zoom_bar = toolbar
+        toolbar.setEnabled(False)
         layout.addWidget(toolbar)
 
         # 连接信号
@@ -256,6 +350,7 @@ class ImageViewer(QWidget):
     def set_image(self, image: np.ndarray, alpha=None):
         """设置图像"""
         self.image_label.set_image(image, alpha)
+        self.zoom_bar.setEnabled(True)
 
     def set_compare_mode(
         self,

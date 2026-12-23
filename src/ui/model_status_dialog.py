@@ -44,7 +44,7 @@ class ModelStatusDialog(QDialog):
         label = f"Torch {runtime}" if runtime else "Torch 不可用"
         mode = "低内存模式" if result["low_memory"] else "标准模式"
         title = QLabel(f"首选设备  {device}    ·    {label}    ·    {mode}")
-        title.setStyleSheet("color: #77d5ff; font-size: 15px; font-weight: 600;")
+        title.setObjectName("heading")
         root.addWidget(title)
         hint = QLabel(
             "文件检查只读取下方目录。实测使用合成图或固定短语，耗时包含加载。缺少权重时仍可使用手绘选区、GrabCut 和基础调色。"
@@ -83,13 +83,7 @@ class ModelStatusDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setStyleSheet("""
-            QTableWidget { background: #1a1e24; color: #e0e6ee; border: 1px solid #414854;
-                           selection-background-color: #1f567b; selection-color: white; }
-            QHeaderView::section { background: #303640; color: #ced8e5; padding: 7px;
-                                   border: 0; font-weight: 600; }
-            QTableWidget::item { padding: 4px; }
-        """)
+        self.table.setAlternatingRowColors(True)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.Stretch)

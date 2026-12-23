@@ -6,10 +6,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
-    QPushButton,
     QScrollArea,
     QSplitter,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -18,6 +18,7 @@ from .agi_camera_panel import AGICameraPanel
 from .color_grading_panel import ColorGradingPanel
 from .image_library_panel import ImageLibraryPanel
 from .image_viewer import ImageViewer
+from .visuals import RailButton
 
 
 class Workspace(IntEnum):
@@ -35,14 +36,12 @@ class Workspaces(QWidget):
         main_layout.setSpacing(0)
 
         self.navigation = rail = QWidget()
-        rail.setFixedWidth(90)
-        rail.setStyleSheet("""
-            QPushButton {padding: 12px 2px; border: none; background: transparent;}
-            QPushButton:hover {background: #373d46;}
-            QPushButton:checked {background: #18496c; color: white; border-left: 3px solid #64c6ff;}
-        """)
+        self.setObjectName("workspaces")
+        rail.setObjectName("rail")
+        rail.setFixedWidth(94)
         buttons = QVBoxLayout(rail)
-        buttons.setContentsMargins(4, 8, 4, 8)
+        buttons.setContentsMargins(8, 15, 8, 10)
+        buttons.setSpacing(7)
         self.nav = QButtonGroup(self)
         main_layout.addWidget(rail)
         self.splitter = splitter = QSplitter(Qt.Horizontal)
@@ -74,11 +73,19 @@ class Workspaces(QWidget):
             ("图库", self.library_panel),
         ):
             index = self.tabs.addWidget(page)
-            button = QPushButton(title)
-            button.setCheckable(True)
+            button = RailButton(title, ("grade", "subject", "cube", "grid")[index])
             self.nav.addButton(button, index)
             buttons.addWidget(button)
         buttons.addStretch()
+        self.theme_button = QToolButton()
+        self.collapse_button = QToolButton()
+        for utility in (self.collapse_button, self.theme_button):
+            utility.setObjectName("utility")
+            utility.setFixedSize(38, 38)
+            buttons.addWidget(utility, 0, Qt.AlignCenter)
+        self.collapse_button.setProperty("glyph", "panel")
+        self.collapse_button.setToolTip("切换参数面板  Ctrl+Alt+2")
+        self.collapse_button.setAccessibleName("切换参数面板")
         splitter.addWidget(self.tabs)
         self.nav.idClicked.connect(self.tabs.setCurrentIndex)
         self.tabs.currentChanged.connect(self._workspace)
@@ -119,6 +126,7 @@ class Workspaces(QWidget):
         self.tabs.setMaximumWidth(16777215 if library else 560)
         self.tabs.setMinimumWidth(340 if library else self._minimum_panel_width())
         self.stage.setVisible(not library)
+        self.collapse_button.setVisible(not library)
         if not library:
             self.splitter.setSizes(
                 [1, max(self.tabs.minimumWidth(), self._panel_width)]

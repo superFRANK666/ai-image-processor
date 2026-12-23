@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor
 
 from ..core.batch import export_images, gather_sources, preview
 from ..core.runtime import low_memory
+from .style_sheet import colors
 
 
 class BatchWorker(QThread):
@@ -50,11 +51,11 @@ class BatchQueue(QAbstractTableModel):
     """Retain only names and small result records, even for very large queues."""
 
     STATES: ClassVar[dict] = {
-        "waiting": ("待处理", "#aab5c1"),
-        "active": ("处理中", "#75caff"),
-        "saved": ("已导出", "#72d9a3"),
-        "failed": ("失败", "#ff967d"),
-        "skipped": ("已跳过", "#e9c381"),
+        "waiting": ("待处理", "muted"),
+        "active": ("处理中", "accent"),
+        "saved": ("已导出", "good"),
+        "failed": ("失败", "bad"),
+        "skipped": ("已跳过", "warn"),
     }
 
     def __init__(self, parent):
@@ -118,7 +119,7 @@ class BatchQueue(QAbstractTableModel):
         status = "active" if path == self.active else item.status if item else "waiting"
         title, color = self.STATES[status]
         if role == Qt.ForegroundRole and index.column() == 1:
-            return QColor(color)
+            return QColor(colors(self.parent())[color])
         if role == Qt.ToolTipRole:
             return (
                 str(item.target or item.message)

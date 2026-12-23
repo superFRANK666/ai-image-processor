@@ -3,9 +3,10 @@
 支持自然语言输入和参数手动调整
 """
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QDoubleSpinBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -23,8 +24,10 @@ from ..ai import ColorGradingParams
 from ..core.recipes import RANGES, parse_clipboard
 from ..core.runtime import models_enabled
 from .recipe_bar import RecipeBar
+from .style_sheet import role
 from .tone_curve import ToneCurvePanel
 from .ui_utils import WheelBlocker
+from .visuals import icon, motion
 
 
 class ParamSlider(QWidget):
@@ -71,19 +74,42 @@ class ParamSlider(QWidget):
 
         layout.addWidget(self.slider)
 
-        # 数值显示
-        self.value_label = QLabel(f"{default:.{decimals}f}{suffix}")
-        self.value_label.setMinimumWidth(60)  # 增大最小宽度以避免数值被截断
-        self.value_label.setFixedWidth(60)  # 固定宽度确保对齐
-        self.value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        layout.addWidget(self.value_label)
-
-        self.suffix = suffix
+        self.slider.setAccessibleName(name)
+        self.label.setBuddy(self.slider)
+        self.numeric = QDoubleSpinBox()
+        self.numeric.setAccessibleName(name + "精确值")
+        self.numeric.setObjectName("value")
+        self.numeric.setFixedWidth(64)
+        self.numeric.setButtonSymbols(QDoubleSpinBox.NoButtons)
+        self.numeric.setAlignment(Qt.AlignCenter)
+        self.numeric.setDecimals(decimals)
+        self.numeric.setRange(min_val, max_val)
+        self.numeric.setSingleStep(1 / self.scale)
+        self.numeric.setValue(default)
+        self.numeric.setSuffix(suffix)
+        self.numeric.setKeyboardTracking(False)
+        self.numeric.installEventFilter(self._wheel_blocker)
+        self.numeric.valueChanged.connect(
+            lambda v: self.slider.setValue(round(v * self.scale))
+        )
+        layout.addWidget(self.numeric)
+        gradient = {
+            "色温": "stop:0 #5198ff, stop:0.5 #b2adbb, stop:1 #ffb14a",
+            "色调": "stop:0 #43c78a, stop:0.5 #b2adbb, stop:1 #ee72d0",
+            "色相偏移": "stop:0 #ee7272,stop:.17 #ebce55,stop:.34 #43ca86,stop:.5 #56ccea,stop:.66 #6a7fff,stop:.83 #dd78ec,stop:1 #ee7272",
+        }.get(name)
+        if gradient:
+            self.slider.setStyleSheet(
+                "QSlider::groove:horizontal:enabled {background: qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+                + gradient
+                + ");} QSlider::sub-page:horizontal:enabled {background: transparent;}"
+            )
 
     def _on_slider_changed(self, value: int):
         """滑块值改变"""
         real_value = value / self.scale
-        self.value_label.setText(f"{real_value:.{self.decimals}f}{self.suffix}")
+        with QSignalBlocker(self.numeric):
+            self.numeric.setValue(real_value)
         self.value_changed.emit(real_value)
 
     def get_value(self) -> float:
@@ -95,7 +121,8 @@ class ParamSlider(QWidget):
         self.slider.blockSignals(True)
         self.slider.setValue(round(value * self.scale))
         self.slider.blockSignals(False)
-        self.value_label.setText(f"{self.get_value():.{self.decimals}f}{self.suffix}")
+        with QSignalBlocker(self.numeric):
+            self.numeric.setValue(self.get_value())
 
     def reset(self):
         """重置到默认值"""
@@ -132,6 +159,7 @@ class ColorGradingPanel(QWidget):
 
         # 自然语言输入区域
         nlp_group = QGroupBox("一句话调色")
+        nlp_group.setObjectName("prompt")
         nlp_layout = QVBoxLayout(nlp_group)
 
         # 输入框
@@ -161,6 +189,7 @@ class ColorGradingPanel(QWidget):
         self.apply_btn = QPushButton("应用")
         self.apply_btn.setMinimumWidth(60)
         self.apply_btn.setProperty("primary", True)
+        self.apply_btn.setProperty("glyph", "spark")
         input_layout.addWidget(self.apply_btn)
         nlp_layout.addLayout(input_layout)
 
@@ -173,6 +202,7 @@ class ColorGradingPanel(QWidget):
         style_layout.addWidget(self.recipes)
 
         reference = QPushButton("参考图调色")
+        reference.setProperty("glyph", "image")
         menu = QMenu(reference)
         menu.addAction("从本地或图库选择…", self.upload_reference_requested.emit)
         menu.addAction("在图库查找相似图片…", self.find_similar_requested.emit)
@@ -182,7 +212,7 @@ class ColorGradingPanel(QWidget):
         # 参考图片状态标签
         self.reference_status_label = QLabel("")
         self.reference_status_label.hide()
-        self.reference_status_label.setStyleSheet("color: #888; font-size: 11px;")
+        self.reference_status_label.setObjectName("hint")
         self.reference_status_label.setWordWrap(True)
         style_layout.addWidget(self.reference_status_label)
         layout.addWidget(style_group)
@@ -267,7 +297,14 @@ class ColorGradingPanel(QWidget):
 
         more = QPushButton("高级效果")
         more.setCheckable(True)
-        more.toggled.connect(effects_group.setVisible)
+        self.more = more
+        self.effects = effects_group
+        self.reveal = QPropertyAnimation(effects_group, b"maximumHeight", self)
+        self.reveal.setDuration(170)
+        self.reveal.setEasingCurve(QEasingCurve.OutCubic)
+        self.reveal.finished.connect(self._finish_reveal)
+        more.setProperty("glyph", "down")
+        more.toggled.connect(self._expand)
         effects_group.hide()
         params_layout.addWidget(more)
         params_layout.addWidget(effects_group)
@@ -278,11 +315,33 @@ class ColorGradingPanel(QWidget):
 
         for group in (basic_group, color_group, effects_group):
             reset = QPushButton("重置本组")
+            reset.setObjectName("resetGroup")
             reset.setAccessibleName("重置" + group.title())
             reset.clicked.connect(
                 lambda checked=False, box=group: self._reset_group(box)
             )
             group.layout().addWidget(reset, 0, Qt.AlignRight)
+
+    def _expand(self, checked):
+        self.reveal.stop()
+        glyph = "up" if checked else "down"
+        self.more.setProperty("glyph", glyph)
+        self.more.setIcon(icon(glyph, bool(self.window().property("light"))))
+        if not motion(self):
+            self._finish_reveal()
+            return
+        start = 0 if self.effects.isHidden() else self.effects.height()
+        self.effects.setMaximumHeight(start)
+        self.effects.show()
+        self.reveal.setStartValue(start)
+        self.reveal.setEndValue(self.effects.sizeHint().height() if checked else 0)
+        self.reveal.start()
+
+    def _finish_reveal(self):
+        self.effects.setVisible(self.more.isChecked())
+        self.effects.setMaximumHeight(16777215)
+        if self.more.isChecked():
+            self.parameters.ensureWidgetVisible(self.effects, 0, 4)
 
     def _reset_group(self, group):
         from dataclasses import replace
@@ -379,6 +438,5 @@ class ColorGradingPanel(QWidget):
     def set_reference_status(self, message: str, success: bool = True):
         """设置参考图片状态信息"""
         self.reference_status_label.setVisible(bool(message))
-        color = "#4CAF50" if success else "#888"
-        self.reference_status_label.setStyleSheet(f"color: {color}; font-size: 11px;")
+        role(self.reference_status_label, "success" if success else "hint")
         self.reference_status_label.setText(message)

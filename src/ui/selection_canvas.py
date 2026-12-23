@@ -15,9 +15,22 @@ class SelectionCanvas(ImageLabel):
     def __init__(self):
         super().__init__()
         self.selecting = False
+        self.opacity = 0.5
+        self.tint = QColor("#458aff")
         self._mask = self._overlay = None
         self._drag_threshold = 10
         self.set_selection_mode("point")
+
+    def set_opacity(self, percent):
+        self.opacity = percent / 100
+        self.update()
+
+    def set_tint(self, color):
+        self.tint = QColor(color)
+        if self._overlay is not None:
+            r, g, b, _ = self.tint.getRgb()
+            self._overlay.setColorTable([QColor(r, g, b, n).rgba() for n in range(256)])
+            self.update()
 
     def set_mask(self, mask):
         self._mask = mask
@@ -28,9 +41,7 @@ class SelectionCanvas(ImageLabel):
             self._overlay = QImage(
                 self._mask_buffer.data, w, h, w, QImage.Format_Indexed8
             )
-            self._overlay.setColorTable(
-                [QColor(0, 145, 255, n // 2).rgba() for n in range(256)]
-            )
+            self.set_tint(self.tint)
         else:
             self._mask_buffer = None
         self.update()
@@ -47,13 +58,15 @@ class SelectionCanvas(ImageLabel):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if not self.selecting or self._image is None:
+        if self._dropping or not self.selecting or self._image is None:
             return
         target = self._target()
         with QPainter(self) as painter:
             painter.setClipRect(target)
             if self._overlay is not None:
+                painter.setOpacity(self.opacity)
                 painter.drawImage(target, self._overlay)
+                painter.setOpacity(1.0)
             painter.setPen(QPen(QColor("#49edaf"), 2))
             if self._drawing_box and self._box_end:
                 painter.drawRect(
