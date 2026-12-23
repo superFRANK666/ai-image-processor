@@ -10,6 +10,10 @@ OutputDir=..\..\dist
 OutputBaseFilename=AI-Image-Processor-{#Version}-Windows-x64
 Compression=lzma2/fast
 SolidCompression=yes
+#ifdef Signed
+SignTool=aip
+SignedUninstaller=yes
+#endif
 WizardStyle=modern
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\runtime\pythonw.exe

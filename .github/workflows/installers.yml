@@ -2,6 +2,11 @@ name: Desktop installers
 on:
   workflow_dispatch:
     inputs:
+      sign:
+        description: Build signed and tested artifacts only (requires signing secrets)
+        type: choice
+        options: [none, windows, macos, both]
+        default: none
       intel_update:
         description: Attach a tested Intel PKG to the existing release only
         type: boolean
@@ -10,13 +15,21 @@ permissions:
   contents: read
 jobs:
   package:
+    if: inputs.sign == 'none' || (github.ref == 'refs/heads/main' && !inputs.intel_update)
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.intel_update && '["macos-15-intel"]' || '["ubuntu-22.04","windows-latest","macos-latest","macos-15-intel"]') }}
+        os: >-
+          ${{ fromJSON(
+            inputs.sign == 'windows' && '["windows-latest"]' ||
+            inputs.sign == 'macos' && '["macos-latest","macos-15-intel"]' ||
+            inputs.sign == 'both' && '["windows-latest","macos-latest","macos-15-intel"]' ||
+            inputs.intel_update && '["macos-15-intel"]' ||
+            '["ubuntu-22.04","windows-latest","macos-latest","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 55
+    timeout-minutes: 90
     env:
+      SIGNED_BUILD: ${{ inputs.sign != 'none' && 'yes' || 'no' }}
       HF_HUB_OFFLINE: "1"
       PYTHONUTF8: "1"
       OMP_NUM_THREADS: "2"
@@ -44,32 +57,65 @@ jobs:
           export AIP_HOME="$RUNNER_TEMP/test-home"
           xvfb-run -a /usr/bin/ai-image-processor --self-test | tee check.log
           grep -F '"desktop": "passed"' check.log
+      - name: Sign with Developer ID, notarize and staple
+        if: runner.os == 'macOS' && inputs.sign != 'none'
+        env:
+          MAC_CERTIFICATES_P12_BASE64: ${{ secrets.MAC_CERTIFICATES_P12_BASE64 }}
+          MAC_CERTIFICATES_PASSWORD: ${{ secrets.MAC_CERTIFICATES_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: python packaging/desktop/sign-macos.py "dist/AI-Image-Processor-$VERSION-macOS-$(uname -m).pkg"
       - name: Install PKG and run the application bundle
         if: runner.os == 'macOS'
         run: |
           arch=$(uname -m)
           [[ "$arch" == "${{ runner.arch == 'X64' && 'x86_64' || 'arm64' }}" ]]
           file="dist/AI-Image-Processor-$VERSION-macOS-$arch.pkg"
-          pkgbuild --root build/desktop/root --install-location / --identifier io.github.superfrank666.ai-image-processor --version "$VERSION" "$file"
+          if [[ "$SIGNED_BUILD" == no ]]; then
+            pkgbuild --root build/desktop/root --install-location / --identifier io.github.superfrank666.ai-image-processor --version "$VERSION" "$file"
+          fi
           sudo installer -pkg "$file" -target /
           cd "$RUNNER_TEMP"
           export AIP_HOME="$RUNNER_TEMP/test-home"
           app="/Applications/AI Image Processor.app/Contents"
+          if [[ "$SIGNED_BUILD" == yes ]]; then
+            codesign --verify --deep --strict "$app/.."
+            spctl --assess --type execute -vv "$app/.."
+          fi
           "$app/Resources/runtime/bin/python3" -I -c "import platform; assert platform.machine() == '$arch'"
           "$app/MacOS/AIImageProcessor" --self-test | tee check.log
           shasum -a 256 "$GITHUB_WORKSPACE/$file"
           grep -F '"desktop": "passed"' check.log
-      - name: Install EXE and launch through the Start menu shortcut
-        if: runner.os == 'Windows'
+      - name: Build and verify timestamped Authenticode installer
+        if: runner.os == 'Windows' && inputs.sign != 'none'
+        shell: pwsh
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: ./packaging/desktop/sign-windows.ps1
+      - name: Build unsigned Windows installer
+        if: runner.os == 'Windows' && inputs.sign == 'none'
         shell: pwsh
         run: |
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$env:VERSION" packaging\desktop\setup.iss
           if ($LASTEXITCODE) { throw 'Installer compilation failed' }
+      - name: Install EXE and launch through the Start menu shortcut
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
           $setup = (Get-ChildItem dist\*.exe).FullName
           $install = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
           if ($install.ExitCode) { throw "Installer failed $($install.ExitCode)" }
           $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'AI Image Processor.lnk'
           $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+          if ($env:SIGNED_BUILD -eq 'yes') {
+            $uninstaller = (Get-ChildItem (Join-Path $shortcut.WorkingDirectory 'unins*.exe')).FullName
+            $sig = Get-AuthenticodeSignature $uninstaller
+            $publisher = (Get-AuthenticodeSignature $setup).SignerCertificate.Thumbprint
+            if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Thumbprint -ne $publisher) { throw 'Invalid uninstaller signature' }
+          }
           $env:AIP_HOME = Join-Path $env:RUNNER_TEMP 'test-home'
           Set-Location $env:RUNNER_TEMP
           $test = Start-Process $shortcut.TargetPath -ArgumentList ($shortcut.Arguments + ' --self-test') -PassThru
@@ -85,7 +131,7 @@ jobs:
           compression-level: 0
           retention-days: 3
   attach-intel:
-    if: inputs.intel_update && github.ref == 'refs/heads/main'
+    if: inputs.sign == 'none' && inputs.intel_update && github.ref == 'refs/heads/main'
     needs: package
     runs-on: ubuntu-latest
     permissions:
@@ -111,7 +157,7 @@ jobs:
           test "$remote" = "sha256:$digest"
           echo "$digest  $file"
   draft:
-    if: '!inputs.intel_update'
+    if: inputs.sign == 'none' && !inputs.intel_update
     needs: package
     runs-on: ubuntu-latest
     permissions:

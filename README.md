@@ -16,11 +16,11 @@ The project is designed for local/offline usage after model download, with a PyS
 
 ## Desktop installers
 
-Download a tested **Windows x64 EXE**, **Apple Silicon macOS PKG** or **Ubuntu 22.04+ amd64 DEB** from [GitHub Releases](https://github.com/superFRANK666/ai-image-processor/releases). Verify the file against the accompanying SHA256SUMS.txt. The Windows installer is per-user. The macOS installer places the app in Applications. On Ubuntu, run `sudo apt install ./AI-Image-Processor-1.0.0-Linux-amd64.deb` from the download directory. These packages have no publisher signature or Apple notarization.
+Download a tested **Windows x64 EXE**, **macOS PKG for Apple Silicon or Intel** or **Ubuntu 22.04+ amd64 DEB** from [GitHub Releases](https://github.com/superFRANK666/ai-image-processor/releases). Verify the file against the accompanying SHA256SUMS.txt. The Windows installer is per-user. The macOS installer places the app in Applications. On Ubuntu, run `sudo apt install ./AI-Image-Processor-1.0.0-Linux-amd64.deb` from the download directory. These packages have no publisher signature or Apple notarization.
 
-The private Python and Qt runtime needs no system Python. The first run seeds MobileSAM and Depth Anything Small in the per-user model directory unless `AIP_MODELS_DIR` is set. Use **帮助 → 离线模型与设备** to inspect weights or copy the command to install additional models. Paste the command into Command Prompt on Windows or Terminal on macOS/Linux. The desktop packages use CPU PyTorch on Windows and Linux, support MPS on Apple Silicon and use the built-in 3D renderer.
+The private Python and Qt runtime needs no system Python. The first run seeds MobileSAM and Depth Anything Small in the per-user model directory unless `AIP_MODELS_DIR` is set. Use **帮助 → 离线模型与设备** to inspect weights or copy the command to install additional models. Paste the command into Command Prompt on Windows or Terminal on macOS/Linux. The desktop packages use CPU PyTorch on Windows, Linux and Intel Macs, support MPS on Apple Silicon and use the built-in 3D renderer.
 
-Maintainers can run **Desktop installers** in Actions. Each job installs the generated package on a fresh runner, checks the UI, image round-trip and actual local inference, then uploads the tested installer. The final job stages all three installers and SHA-256 checksums in a draft for verification before publishing.
+Maintainers can run **Desktop installers** in Actions. Each job installs the generated package on a fresh runner, checks the UI, image round-trip and actual local inference, then uploads the tested installer. A full unsigned run stages all four installers and SHA-256 checksums in a draft. For Windows Authenticode or Apple Developer ID signing and notarization, see the [signing workflow](packaging/desktop/SIGNING.md).
 
 ## Desktop workspaces
 
